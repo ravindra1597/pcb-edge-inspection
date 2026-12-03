@@ -16,6 +16,7 @@ RUN python3 -m pip install --no-cache-dir \
     python-multipart==0.0.32
 
 COPY src/ /app/src/
+COPY frontend/ /app/frontend/
 
 ENV PCB_MODEL_PATH=/models/best.engine
 ENV PCB_DEVICE=0

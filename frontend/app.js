@@ -802,8 +802,9 @@ function displayInspectionError(message) {
     inspectionBadge.textContent =
         "ERROR";
 
+    // Neutral style: an error is not a defect verdict.
     inspectionBadge.className =
-        "result-badge fail";
+        "result-badge error";
 
     defectCount.textContent =
         "—";

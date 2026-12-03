@@ -1,6 +1,6 @@
 # PCB Edge Inspection
 
-Edge AI system for PCB defect detection and quality inspection using a fine-tuned YOLO object detection model, FastAPI backend, NVIDIA Jetson Orin Nano deployment, and TensorRT FP16 optimization.
+Edge AI system for PCB defect detection and quality inspection using a fine-tuned YOLO object detection model, FastAPI backend, a browser-based operator dashboard with USB-camera capture, NVIDIA Jetson Orin Nano deployment, and TensorRT FP16 optimization.
 
 <p align="center">
   <img src="git_assets/system_architecture.png" alt="PCB Edge Inspection System Architecture" width="100%">
@@ -24,34 +24,42 @@ The system currently detects three PCB defect classes:
 - `mouse_bite`
 - `open_circuit`
 
-The backend exposes the inspection pipeline through a FastAPI service so that a frontend application can upload PCB images and receive structured inspection results.
+The backend exposes the inspection pipeline through a FastAPI service that returns structured inspection results.
 
-The complete backend has also been deployed on an NVIDIA Jetson Orin Nano Developer Kit using Docker, CUDA, and TensorRT FP16 acceleration.
+A browser-based operator dashboard, served by the same FastAPI application, lets an operator upload a PCB image or capture a frame from a USB camera, run the inspection, and review the result with bounding boxes drawn on the image.
+
+The system runs on an NVIDIA Jetson Orin Nano Developer Kit using Docker, CUDA, and a TensorRT FP16 engine. The Docker image carries the application code and dashboard; the TensorRT engine is mounted at runtime.
 
 ---
 
 ## System Architecture
 
 ```text
-PCB Image
-    ↓
-FastAPI Upload Endpoint
-    ↓
-Fine-Tuned YOLOv8n
-    ↓
-PyTorch / TensorRT Inference
-    ↓
-Defect Detection
-    ↓
-Class + Bounding Box + Confidence
-    ↓
-Decision Engine
-    ↓
-FAIL / UNCERTAIN
-    ↓
-Structured JSON Response
-    ↓
-Frontend / Operator Interface
+PCB Image Upload                    USB Camera (Jetson)
+        │                                   ↓
+        │                      FastAPI /camera/snapshot
+        │                                   ↓
+        └─────────────────┬─────────────────┘
+                          ↓
+            Operator Dashboard (browser)
+                          ↓
+                FastAPI /inspect Endpoint
+                          ↓
+                 Fine-Tuned YOLOv8n
+                          ↓
+             PyTorch / TensorRT Inference
+                          ↓
+                  Defect Detection
+                          ↓
+           Class + Bounding Box + Confidence
+                          ↓
+                   Decision Engine
+                          ↓
+                  FAIL / UNCERTAIN
+                          ↓
+              Structured JSON Response
+                          ↓
+      Result Panel + Bounding-Box Overlay (dashboard)
 ```
 
 The architecture separates four responsibilities:
@@ -59,7 +67,7 @@ The architecture separates four responsibilities:
 1. **Perception** — detect PCB defects using YOLO.
 2. **Optimization** — accelerate inference using TensorRT on NVIDIA Jetson.
 3. **Decision making** — convert detections into inspection decisions.
-4. **Presentation** — provide structured results to a frontend through an API.
+4. **Presentation** — show structured results in an operator dashboard, and to other clients through an API.
 
 ## Demo
 
@@ -286,17 +294,33 @@ pcb-edge-inspection/
 │   ├── split_valid_test.py
 │   ├── train.py
 │   ├── evaluate.py
-│   └── benchmark_backend.py
+│   ├── benchmark_backend.py
+│   ├── create_readme_detection_examples.py
+│   ├── create_readme_latency_chart.py
+│   └── create_readme_demo_gif.py
 │
 ├── src/
 │   ├── __init__.py
 │   ├── inference.py
 │   ├── decision_engine.py
 │   ├── backend.py
+│   ├── camera.py
+│   ├── runtime_info.py
 │   └── api.py
+│
+├── frontend/
+│   ├── index.html
+│   ├── styles.css
+│   └── app.js
 │
 ├── tests/
 │   └── test_decision_engine.py
+│
+├── git_assets/
+│   ├── system_architecture.png
+│   ├── sample_detections.png
+│   ├── latency_comparison.png
+│   └── pcb_detection_demo.gif
 │
 ├── Dockerfile.jetson
 ├── .dockerignore
@@ -309,7 +333,7 @@ Dataset images are excluded from Git tracking.
 
 Generated training outputs and PyTorch model weight files are also excluded from Git tracking.
 
-The TensorRT engine is generated on the target Jetson device and mounted into the application container at runtime rather than being baked into the Docker image.
+The TensorRT engine is generated on the target Jetson device and mounted into the application container at runtime rather than being baked into the Docker image. The application code (`src/`) and the dashboard (`frontend/`) are baked into the image.
 
 ---
 
@@ -527,12 +551,18 @@ Start the API locally from the repository root:
 python -m uvicorn src.api:app --reload
 ```
 
+Then open `http://127.0.0.1:8000` for the operator dashboard, or `/docs` for the interactive API documentation.
+
 Available endpoints:
 
 ```text
-GET  /
-GET  /health
-POST /inspect
+GET  /                  operator dashboard
+GET  /health            API liveness
+GET  /runtime           device, engine, precision and input size in use
+GET  /camera/status     camera state
+GET  /camera/stream     live MJPEG preview
+GET  /camera/snapshot   single JPEG from the camera
+POST /inspect           inspect an uploaded or captured image
 ```
 
 ### Health Endpoint
@@ -616,6 +646,60 @@ Example:
 }
 ```
 
+### Runtime Endpoint
+
+```text
+GET /runtime
+```
+
+Reports what the backend is actually running on, so the dashboard never has to hard-code device or engine labels.
+
+Example response from the Jetson Orin Nano deployment:
+
+```json
+{
+  "device": "Jetson Orin Nano",
+  "device_detail": "NVIDIA Jetson Orin Nano Developer Kit",
+  "accelerator": "GPU (CUDA)",
+  "engine": "TensorRT",
+  "precision": "FP16",
+  "input_size": [416, 416],
+  "model": "YOLOv8n",
+  "model_file": "best.engine"
+}
+```
+
+How each value is determined:
+
+| Field | Source |
+| --- | --- |
+| `engine` | model file extension (`.engine` is TensorRT, `.pt` is PyTorch) |
+| `precision`, `input_size` | metadata header that Ultralytics stores inside the TensorRT engine file |
+| `device` | `PCB_BOARD` if set, otherwise the CUDA device name for a GPU or the CPU architecture |
+| `model` | `PCB_MODEL_LABEL` (default `YOLOv8n`): a configured label, because the model file does not store it |
+
+Values that cannot be determined are returned as `null` rather than guessed. For example, a PyTorch `.pt` model reports no precision or input size.
+
+### Camera Endpoints
+
+| Endpoint | Description |
+| --- | --- |
+| `GET /camera/status` | whether the camera is running and ready, its resolution, and the last error |
+| `GET /camera/stream` | live MJPEG preview (about 10 frames per second) |
+| `GET /camera/snapshot` | one JPEG of the current frame, returned once camera warm-up has finished |
+
+The camera is opened on first use, so the API starts normally on machines without a camera. If the camera cannot be opened, the camera endpoints return `503` with a readable message while the rest of the API keeps working.
+
+### Configuration
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PCB_MODEL_PATH` | `runs/detect/training_runs/yolov8n_pcb_baseline/weights/best.pt` | model weights or TensorRT engine (the Jetson image sets `/models/best.engine`) |
+| `PCB_DEVICE` | `cpu` | inference device: `cpu`, or a CUDA index such as `0` (the Jetson image sets `0`) |
+| `PCB_CAMERA_INDEX` | `0` | V4L2 camera index (`/dev/video0`) |
+| `PCB_BOARD` | unset | board name reported by `/runtime`; pass it from the host at `docker run` |
+| `PCB_MODEL_LABEL` | `YOLOv8n` | model label reported by `/runtime` |
+
 ### Interactive API Documentation
 
 When the FastAPI server is running locally, Swagger documentation is available at:
@@ -639,6 +723,42 @@ Example response:
   "detail": "Unsupported file type. Please upload JPG, JPEG, PNG, or BMP."
 }
 ```
+
+---
+
+## Operator Dashboard
+
+The operator dashboard (`frontend/`) is a static HTML, CSS and JavaScript application served by the same FastAPI process at `/`. It needs no separate web server and no build step.
+
+### Input Modes
+
+| Mode | Workflow |
+| --- | --- |
+| Upload Image | Select or drag and drop a JPG, JPEG, PNG or BMP image, preview it, then run **Inspect PCB**. |
+| Live Camera | Watch a live preview from the camera attached to the machine running the backend. **Capture Frame** freezes the current frame, **Inspect PCB** inspects it, and **Resume Live** returns to the preview. |
+
+### Result Panel
+
+- FAIL / UNCERTAIN badge, defect count, class and confidence of each detection, and the decision reason
+- bounding boxes drawn over the image, positioned from the image's actual rendered size and redrawn when the window is resized
+- pipeline latency of the inspection request
+- a neutral ERROR badge for request or camera failures, so an error is never shown as a defect verdict
+- previous results are cleared whenever a new image is loaded or the input mode changes
+
+The **Runtime** panel, header status chips and footer show the device, inference engine, precision, model and input size reported by `GET /runtime`. Values the backend cannot determine are shown as "—".
+
+### Camera Design
+
+- The backend owns the camera (V4L2, MJPEG, 1280 × 720 by default). A background thread always keeps the latest frame available.
+- The first 15 frames after the camera opens are discarded, because auto-exposure has not settled and early frames are underexposed.
+- Capture Frame downloads one JPEG snapshot and sends that same file through the normal `/inspect` path, so the frame that is inspected is exactly the frame the operator saw.
+
+### Current Limitations
+
+- Camera input is capture-and-inspect. Continuous live inspection is not implemented yet.
+- The camera backend uses V4L2, so camera features target the Jetson (Linux). On other platforms the API and image upload work normally, and the Live Camera tab reports that the camera is unavailable.
+- The model was trained on a public dataset of controlled PCB images. Its performance on frames from the USB camera has not been evaluated yet.
+- Dashboard behaviour has been verified manually. There are no automated frontend tests in the repository yet.
 
 ---
 
@@ -685,18 +805,19 @@ CUDA GPU access was verified from inside the NVIDIA container.
 
 ## Jetson Docker Image
 
-The optimized deployment image is:
+Two image versions exist:
 
-```text
-pcb-edge-inspection:jetson-v2
-```
+| Image | Contents |
+| --- | --- |
+| `pcb-edge-inspection:jetson-v2` | backend only. The benchmarks and validation in this README were measured on this image. |
+| `pcb-edge-inspection:jetson-v3` | current image: the same backend plus the operator dashboard and camera support. The inference code path is unchanged. |
 
-The image is built using:
+The current image is built using:
 
 ```bash
 docker build \
   -f Dockerfile.jetson \
-  -t pcb-edge-inspection:jetson-v2 \
+  -t pcb-edge-inspection:jetson-v3 \
   .
 ```
 
@@ -712,18 +833,23 @@ The TensorRT engine is mounted into the container at runtime.
 Example deployment:
 
 ```bash
-docker run --rm \
+docker run -d --rm \
   --runtime nvidia \
   --ipc=host \
   --ulimit memlock=-1 \
   --ulimit stack=67108864 \
+  --device /dev/video0 \
   -p 8000:8000 \
+  -e PCB_BOARD="$(tr -d '\0' < /proc/device-tree/model)" \
   -v /path/to/best.engine:/models/best.engine:ro \
   --name pcb-edge-api \
-  pcb-edge-inspection:jetson-v2
+  pcb-edge-inspection:jetson-v3
 ```
 
-The API is then available on:
+- `--device /dev/video0` gives the container access to the USB camera. Omit it if no camera is attached; image upload still works and the Live Camera tab reports the camera as unavailable.
+- `PCB_BOARD` passes the board name from the host, because `/proc/device-tree` is not visible inside the container.
+
+The dashboard is then available on:
 
 ```text
 http://<jetson-ip>:8000
@@ -743,6 +869,14 @@ Expected response:
   "model_loaded": true
 }
 ```
+
+Runtime check:
+
+```bash
+curl http://127.0.0.1:8000/runtime
+```
+
+For faster iteration during development, the source and dashboard can be mounted over the copies baked into the image (`-v $PWD/src:/app/src:ro -v $PWD/frontend:/app/frontend:ro`). Run without these mounts for the final deployment.
 
 ---
 
@@ -906,7 +1040,7 @@ Warm-request latency is therefore the more representative measurement for a cont
 
 ## Deployment Validation
 
-The final `jetson-v2` deployment was validated end-to-end using the TensorRT FP16 engine.
+The `jetson-v2` backend deployment was validated end-to-end using the TensorRT FP16 engine.
 
 Example held-out `open_circuit` response:
 
@@ -943,6 +1077,19 @@ Representative held-out examples of all three classes were successfully processe
 - `mouse_bite`
 - `open_circuit`
 
+### Dashboard and Camera Validation (`jetson-v3`)
+
+The `jetson-v3` image was run **without** mounting any source code, with only the TensorRT engine mounted, and checked on the Jetson Orin Nano:
+
+- `/runtime` reported TensorRT, FP16, a 416 × 416 input and the board name, with precision and input size read from the engine's own metadata header
+- the Logitech C270 was reachable inside the container through `--device /dev/video0`, and the dashboard's live preview and frame capture worked from the `jetson-v3` container
+- in a separate OpenCV test inside a Docker container (1280 × 720, MJPEG), the camera delivered about 15 frames per second in a single measurement, which depends on lighting
+- in a standalone capture test, the first frame was underexposed (a 19 KB JPEG, against 93 KB after 30 frames), which is why the backend discards warm-up frames
+- image upload, live preview, Capture Frame and inspection of the captured frame were exercised manually in the browser
+- a captured frame that contained no PCB returned `UNCERTAIN` with no detections
+
+These checks cover function, not performance. The latency benchmarks above were measured on `jetson-v2`; `jetson-v3` has not been re-benchmarked.
+
 ---
 
 ## Backend Progress
@@ -975,9 +1122,16 @@ Representative held-out examples of all three classes were successfully processe
 - [x] Jetson API latency benchmark
 - [x] three-class TensorRT prediction validation
 - [x] final TensorRT FastAPI deployment
-- [ ] automated API tests
+- [x] operator dashboard (upload, drag and drop, result panel)
+- [x] frontend integration with bounding-box overlay
+- [x] runtime reporting from the deployed engine (`/runtime`)
+- [x] USB camera capture verified on the Jetson (Logitech C270)
+- [x] camera preview and capture-and-inspect
+- [x] Jetson image carrying the application and dashboard (`jetson-v3`)
+- [ ] continuous live camera inspection
+- [ ] real-camera robustness evaluation
+- [ ] automated API and frontend tests
 - [ ] defect-free PCB validation
-- [ ] frontend integration
 
 ---
 
@@ -1019,6 +1173,10 @@ The project currently provides:
 - TensorRT FP16 acceleration
 - PyTorch vs TensorRT performance comparison
 - representative TensorRT validation across all three classes
+- browser-based operator dashboard with bounding-box overlay
+- USB camera preview and capture-and-inspect on the Jetson
+- runtime information detected from the deployed engine instead of hard-coded
+- Docker image that carries the application code and dashboard
 
 The Jetson deployment reduced average warm end-to-end backend latency from approximately **40.20 ms with PyTorch GPU inference to 23.69 ms with TensorRT FP16**, while preserving nearly identical predictions on the representative held-out samples tested.
 
@@ -1028,12 +1186,14 @@ The Jetson deployment reduced average warm end-to-end backend latency from appro
 
 The primary remaining development tasks are:
 
-1. Build the frontend/operator interface.
-2. Integrate the frontend with the `/inspect` FastAPI endpoint.
-3. Add automated API tests.
-4. Add verified defect-free PCB images so that a scientifically supported `PASS` decision can be introduced.
-5. Optionally evaluate the TensorRT engine across the complete held-out test set.
-6. Extend performance analysis with additional edge metrics if needed, such as sustained throughput, power consumption, and resource utilization.
+1. Add continuous live camera inspection (per-frame detection with overlay).
+2. Evaluate the model on real camera images across lighting, distance, angle, blur and exposure. The training data is a public dataset of controlled images, and camera performance has not been measured yet.
+3. Audit the dataset split for near-duplicate crops of the same source board photo, and re-evaluate the held-out results if any are found.
+4. Evaluate the TensorRT engine across the complete held-out test set. It has so far been validated on representative samples.
+5. Calibrate the decision thresholds on validation data, and reconcile the detector's minimum confidence (0.25) with the decision engine's lower threshold (0.40).
+6. Add automated API and frontend tests.
+7. Add verified defect-free PCB images so that a scientifically supported `PASS` decision can be introduced.
+8. Extend performance analysis with additional edge metrics such as sustained throughput, power consumption, and resource utilization, and re-benchmark `jetson-v3`.
 
 ---
 
@@ -1059,6 +1219,8 @@ NVIDIA Jetson Orin Nano
 TensorRT FP16 Optimization
     ↓
 Low-Latency Edge Inference
+    ↓
+Operator Dashboard with Camera Capture
 ```
 
 The final optimized Jetson backend achieved approximately **23.69 ms average warm end-to-end inference pipeline latency**, compared with **40.20 ms using the PyTorch GPU backend**, while maintaining effectively equivalent predictions on representative held-out examples from all three PCB defect classes.

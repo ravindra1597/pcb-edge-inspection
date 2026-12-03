@@ -729,6 +729,12 @@ button:disabled {
     background: var(--success-soft);
 }
 
+.result-badge.error {
+    color: #334155;
+    background: #e2e8f0;
+    box-shadow: inset 0 0 0 1px #94a3b8;
+}
+
 
 /* ========================================
    EMPTY RESULT STATE
