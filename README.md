@@ -1028,21 +1028,22 @@ CUDA GPU access was verified from inside the NVIDIA container.
 
 ## Jetson Docker Image
 
-Two image versions exist:
+Three image versions exist:
 
 | Image | Contents |
 | --- | --- |
 | `pcb-edge-inspection:jetson-v2` | backend only. The benchmarks and validation in this README were measured on this image. |
-| `pcb-edge-inspection:jetson-v3` | latest built image: the `jetson-v2` backend plus the operator dashboard and camera support, with the inference code path unchanged from `jetson-v2`. |
+| `pcb-edge-inspection:jetson-v3` | the `jetson-v2` backend plus the operator dashboard and camera support, with the inference code path unchanged from `jetson-v2`. |
+| `pcb-edge-inspection:jetson-v4` | latest image: `jetson-v3` plus decision engine v2, the frame-quality check and the calibrated thresholds. Built from commit `541d385`. |
 
-The `jetson-v3` image was built **before** the decision engine v2 and frame-quality check changes. `src/` is baked into the image, so the built image does not contain them. It must be rebuilt before the final Jetson benchmark.
+`src/` is baked into the image. The `jetson-v3` image was built before the decision engine v2 and frame-quality check changes and does not contain them; `jetson-v4` does. It was built from a fresh clone of the repository at commit `541d385`; only the `COPY` layers were rebuilt, and the `pip` layers were cached from `jetson-v3`.
 
 The image is built from the current source using:
 
 ```bash
 docker build \
   -f Dockerfile.jetson \
-  -t pcb-edge-inspection:jetson-v3 \
+  -t pcb-edge-inspection:jetson-v4 \
   .
 ```
 
@@ -1068,7 +1069,7 @@ docker run -d --rm \
   -e PCB_BOARD="$(tr -d '\0' < /proc/device-tree/model)" \
   -v /path/to/best.engine:/models/best.engine:ro \
   --name pcb-edge-api \
-  pcb-edge-inspection:jetson-v3
+  pcb-edge-inspection:jetson-v4
 ```
 
 - `--device /dev/video0` gives the container access to the USB camera. Omit it if no camera is attached; image upload still works and the Live Camera tab reports the camera as unavailable.
@@ -1315,6 +1316,48 @@ The `jetson-v3` image was run **without** mounting any source code, with only th
 
 These checks cover function, not performance. The latency benchmarks above were measured on `jetson-v2`; `jetson-v3` has not been re-benchmarked.
 
+### `jetson-v4` Smoke Test
+
+Tested on the Jetson on 2026-12-03/04, using the run command shown in [Jetson Docker Image](#jetson-docker-image): the TensorRT engine mounted from the host, `--device /dev/video0`, and the `jetson-v4` image tag. `/health` returned `{"status":"ok","model_loaded":true}`.
+
+One validation image (`l_light_01_mouse_bite_07_3_600...`) was sent to `/inspect` three times:
+
+| Field | Result |
+| --- | --- |
+| Status | `FAIL` |
+| Reason | "Reliable defect detection(s): mouse_bite" |
+| Confidence | 0.7138 |
+| Frame quality | ok (brightness 85.12, sharpness 627.63) |
+| Reported thresholds | confidence floor 0.1, FAIL 0.45, UNCERTAIN 0.1, `pass_enabled` false |
+
+| Request | `inference_pipeline_ms` |
+| --- | ---: |
+| 1 (first request, engine load) | 3506.63 |
+| 2 | 30.82 |
+| 3 | 29.84 |
+
+This is a smoke test of 3 requests on one image, **not a benchmark**. A proper re-benchmark is still to do.
+
+The two warm requests are roughly 6–7 ms slower than the 23.69 ms average warm end-to-end latency measured earlier with TensorRT FP16 on `jetson-v2`. The cause of this difference has **not yet been isolated**. Plausible causes are:
+
+- the backend now decodes each image a second time for the frame-quality check
+- the lower detector confidence floor (0.10 instead of 0.25) sends more candidate boxes to non-maximum suppression (NMS)
+
+Passing the decoded frame to the detector instead of the file path is a possible optimization. It has not been implemented.
+
+### Camera Frame Check
+
+30 saved Logitech C270 frames (`cam_000` to `cam_029`), taken during earlier camera tests, were sent to `/inspect` on `jetson-v4`. The scene content of these frames was not recorded.
+
+| Frames | Count | Brightness | Sharpness | Frame quality | Result |
+| --- | ---: | ---: | ---: | --- | --- |
+| 000–007 | 8 | 16 | 0 | too dark (camera auto-exposure warm-up) | all `UNCERTAIN`: "Frame not usable: image too dark" |
+| 008–029 | 22 | 82–121 | 35–66 | ok | no `FAIL`; 12 `UNCERTAIN` with low-confidence detections, 10 `UNCERTAIN` with no detection because `PASS` is disabled |
+
+The validation image in the smoke test above has a sharpness of about 630, against 35–66 for these camera frames. The sharpness cutoff of 15 is therefore untested on real frames, and the difference in scale is not yet understood.
+
+This is an informal smoke test, **not a validation**. Because the scene was not recorded, the detections on these frames cannot be judged as true or false alarms.
+
 ---
 
 ## Backend Progress
@@ -1365,7 +1408,8 @@ These checks cover function, not performance. The latency benchmarks above were 
 - [x] threshold calibration on the validation split
 - [x] decision engine v2 (frame-quality check, optional `PASS`, stream decider)
 - [x] calibrated thresholds and quality check wired into the backend
-- [ ] `jetson-v3` image rebuilt with the Phase 2 backend
+- [x] Jetson image rebuilt with the Phase 2 backend (`jetson-v4`)
+- [x] `jetson-v4` smoke test on the Jetson
 
 ---
 
@@ -1429,7 +1473,9 @@ The primary remaining development tasks are:
 4. Evaluate the TensorRT engine across the complete held-out test set. It has so far been validated on representative samples.
 5. Add automated API and frontend tests.
 6. Validate `PASS` on whole defect-free boards before enabling it. It has so far been checked only on defect-free crops of known boards.
-7. Extend performance analysis with additional edge metrics such as sustained throughput, power consumption, and resource utilization, and re-benchmark `jetson-v3`.
+7. Extend performance analysis with additional edge metrics such as sustained throughput, power consumption, and resource utilization.
+8. Re-benchmark `jetson-v4` properly, and isolate the latency difference from the 23.69 ms `jetson-v2` result.
+9. Recalibrate the frame-quality cutoffs on deliberate C270 captures of real boards.
 
 ---
 
