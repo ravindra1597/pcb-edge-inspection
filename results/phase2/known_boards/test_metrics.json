@@ -1,0 +1,30 @@
+{
+  "weights": "runs/detect/training_runs/gpu_known_boards/weights/best.pt",
+  "split": "test",
+  "mAP50": 0.95988670423454,
+  "mAP50-95": 0.5505773708663606,
+  "precision": 0.9652243676069651,
+  "recall": 0.9603937986473489,
+  "per_class": {
+    "missing_hole": {
+      "precision": 0.9879560565811395,
+      "recall": 0.9650544292200531,
+      "mAP50": 0.9744875776397518,
+      "mAP50-95": 0.6124234388953378
+    },
+    "mouse_bite": {
+      "precision": 0.9582768252872274,
+      "recall": 0.97047479280895,
+      "mAP50": 0.959074867401061,
+      "mAP50-95": 0.5446410174656896
+    },
+    "open_circuit": {
+      "precision": 0.9494402209525284,
+      "recall": 0.9456521739130435,
+      "mAP50": 0.9460976676628075,
+      "mAP50-95": 0.4946676562380544
+    }
+  },
+  "dataset": "data/pcb_defects",
+  "test_images": 116
+}
