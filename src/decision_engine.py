@@ -2,6 +2,9 @@ def make_decision(
     detections,
     fail_threshold=0.60,
     uncertain_threshold=0.40,
+    quality_ok=True,
+    quality_reason="",
+    allow_pass=False,
 ):
     """
     Convert PCB defect detections into an inspection decision.
@@ -15,6 +18,12 @@ def make_decision(
     - Only detections between uncertain_threshold and
       fail_threshold -> UNCERTAIN
     - No reliable detections -> UNCERTAIN
+
+    Phase 2 additions (defaults keep the old behaviour):
+    - quality_ok=False (frame too dark / bright / blurry): a missing detection
+      is never evidence of a clean board -> UNCERTAIN with the reason.
+    - allow_pass=True: no detection of any kind on a usable frame -> PASS.
+      Leave False until PASS has been validated on defect-free images.
     """
 
     reliable_defects = []
@@ -54,6 +63,25 @@ def make_decision(
             ),
             "reliable_defects": [],
             "uncertain_defects": uncertain_defects,
+        }
+
+    if not quality_ok:
+        return {
+            "status": "UNCERTAIN",
+            "reason": (
+                f"Frame not usable: {quality_reason or 'poor image quality'}. "
+                "Re-capture recommended."
+            ),
+            "reliable_defects": [],
+            "uncertain_defects": [],
+        }
+
+    if allow_pass:
+        return {
+            "status": "PASS",
+            "reason": "No defect detected on a usable frame.",
+            "reliable_defects": [],
+            "uncertain_defects": [],
         }
 
     return {
