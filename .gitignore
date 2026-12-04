@@ -193,3 +193,5 @@ training_runs/
 
 # Patch files
 *.patch
+audit_pairs.png
+audit_report.csv
