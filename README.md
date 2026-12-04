@@ -53,21 +53,27 @@ PCB Image Upload                    USB Camera (Jetson)
                           ↓
            Class + Bounding Box + Confidence
                           ↓
+                Frame-Quality Check
+                          ↓
                    Decision Engine
                           ↓
-                  FAIL / UNCERTAIN
+        FAIL / UNCERTAIN / PASS (optional, off by default)
                           ↓
               Structured JSON Response
                           ↓
       Result Panel + Bounding-Box Overlay (dashboard)
+
+Request or camera failure → ERROR (not a verdict about the board)
 ```
 
 The architecture separates four responsibilities:
 
 1. **Perception** — detect PCB defects using YOLO.
 2. **Optimization** — accelerate inference using TensorRT on NVIDIA Jetson.
-3. **Decision making** — convert detections into inspection decisions.
+3. **Decision making** — check frame quality and convert detections into inspection decisions.
 4. **Presentation** — show structured results in an operator dashboard, and to other clients through an API.
+
+An inspection returns `FAIL` or `UNCERTAIN` by default. `PASS` is optional and disabled unless `PCB_ALLOW_PASS=1` is set. `ERROR` marks a failure and says nothing about the board: the API reports a failed request with an HTTP error status, which the dashboard shows as an `ERROR` badge. See [Decision Engine](#decision-engine).
 
 ## Demo
 
@@ -117,6 +123,8 @@ The final split used for this project is:
 | Held-out Test | 116 |
 
 The 1,938 training images were generated from **969 unique source training images**, with two generated versions for each source image.
+
+Each of these 969 unique crops is present twice: once in color and once as a Rec.709 grayscale copy. The 1,938 training images are therefore **not 1,938 independent images**. The validation and test images are color only.
 
 The original validation pool contained 231 images. It was reproducibly divided into validation and test sets using a fixed random seed.
 
@@ -239,7 +247,158 @@ The final validation results were:
 | mAP@0.50 | 97.7% |
 | mAP@0.50:0.95 | 58.0% |
 
-The relatively small difference between validation and held-out test performance suggests that the detector generalizes well to unseen PCB defect images from the available dataset.
+These validation figures, and the held-out test figures above, are a **known-board result**. A later audit found that every board appears in all splits and that 115 of the 116 test images share a source photo with training images. See [Phase 2: Leakage Audit, Unseen-Board Evaluation and Threshold Calibration](#phase-2-leakage-audit-unseen-board-evaluation-and-threshold-calibration).
+
+---
+
+## Phase 2: Leakage Audit, Unseen-Board Evaluation and Threshold Calibration
+
+### Leakage Audit
+
+Two read-only scripts check whether the test and validation images are related to the training images:
+
+| Script | Checks |
+| --- | --- |
+| `scripts/audit_split.py` | name keys (same base name after removing Roboflow's `.rf.<hash>` suffix, same source photo after removing the crop suffix, same leading board id) and an image-content near-duplicate check using an 8 × 8 dHash |
+| `scripts/audit_pairs.py` | parses the full file names into variant, board, defect, source photo and crop; reports source-photo and board overlap with training; compares 16 × 16 dHash distances for same-source and different-source images; saves a picture of test images next to same-source training crops |
+
+```bash
+python scripts/audit_split.py
+python scripts/audit_pairs.py
+```
+
+Findings on the original split:
+
+| Check | Result |
+| --- | --- |
+| Boards present in the training, validation and test splits | all 10 boards in all three |
+| Test images sharing a source photo with a training image | 115 / 116 |
+| Validation images sharing a source photo with a training image | 112 / 115 |
+| Test images with the same base name as a training image | 0 / 116 |
+| Median 16 × 16 dHash distance from a test image to the closest training image of the **same** source photo (256 bits) | 120 |
+| Median distance to the closest training image of a **different** source photo | 1 |
+
+No test image shares a base name with a training image, but the splits are not independent. There are also near-identical images across different source photos, so separating the data by source photo alone would not be enough.
+
+The board-ID check in `audit_split.py` does not parse the `l_light_` file names, so board-level findings come from `audit_pairs.py` and the [split manifest](results/phase2/unseen_boards/split_manifest.csv).
+
+The audit writes `audit_report.csv` and `audit_pairs.png`. Both are local outputs and are not committed.
+
+### Two Evaluation Protocols
+
+**A. Known-board:** the original split. Every test board also appears in training.
+
+**B. Unseen-board:** whole boards are held out. `scripts/make_board_split.py` selects them with random seed 42: boards `06` and `09` for test, board `10` for validation, and the remaining 7 boards for training. It writes a new folder, `data/pcb_boards/`, and does not change the original data.
+
+```bash
+python scripts/make_board_split.py
+```
+
+Unseen-board split sizes, from [split_manifest.csv](results/phase2/unseen_boards/split_manifest.csv):
+
+| Split | Boards | Images | Color | Grayscale |
+| --- | --- | ---: | ---: | ---: |
+| Training | `01`, `04`, `05`, `07`, `08`, `11`, `12` | 1,564 | 866 | 698 |
+| Validation | `10` | 71 | 71 | 0 |
+| Test | `06`, `09` | 263 | 263 | 0 |
+
+The training boards keep both color and grayscale copies where both exist. Crops that came from the original validation and test splits exist in color only. The held-out boards use color images only.
+
+### Results
+
+Both protocols use the same training recipe: YOLOv8n, 30 epochs, image size 416, batch size 16, seed 42, trained on the Jetson with `scripts/train_experiment.py`.
+
+```bash
+python3 scripts/train_experiment.py --dataset-dir data/pcb_defects --name gpu_known_boards --device 0 --batch 16 --workers 2
+python3 scripts/train_experiment.py --dataset-dir data/pcb_boards --name gpu_unseen_boards --device 0 --batch 16 --workers 2
+```
+
+Test results:
+
+| Protocol | Test images | mAP@0.50 | mAP@0.50:0.95 | Precision | Recall |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A. Known-board | 116 | 96.0% | 55.1% | 96.5% | 96.0% |
+| B. Unseen-board | 263 | 88.3% | 43.7% | 81.6% | 82.1% |
+
+Per-class test results:
+
+| Protocol | Defect Class | Precision | Recall | mAP@0.50 | mAP@0.50:0.95 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| A. Known-board | `missing_hole` | 98.8% | 96.5% | 97.4% | 61.2% |
+| A. Known-board | `mouse_bite` | 95.8% | 97.0% | 95.9% | 54.5% |
+| A. Known-board | `open_circuit` | 94.9% | 94.6% | 94.6% | 49.5% |
+| B. Unseen-board | `missing_hole` | 69.1% | 98.9% | 95.7% | 51.9% |
+| B. Unseen-board | `mouse_bite` | 93.0% | 76.5% | 87.9% | 39.0% |
+| B. Unseen-board | `open_circuit` | 82.7% | 70.9% | 81.1% | 40.0% |
+
+The known-board run here is a separate training run from the baseline reported above (Jetson with batch size 16, against CPU with batch size 8), so its numbers differ slightly.
+
+Metrics, training curves and training arguments are in [results/phase2/known_boards/](results/phase2/known_boards/) and [results/phase2/unseen_boards/](results/phase2/unseen_boards/).
+
+| A. Known-board | B. Unseen-board |
+| :---: | :---: |
+| <img src="results/phase2/known_boards/confusion_matrix_normalized.png" alt="Normalized confusion matrix, known-board test" width="100%"> | <img src="results/phase2/unseen_boards/confusion_matrix_normalized.png" alt="Normalized confusion matrix, unseen-board test" width="100%"> |
+| <img src="results/phase2/known_boards/BoxPR_curve.png" alt="Precision-recall curve, known-board test" width="100%"> | <img src="results/phase2/unseen_boards/BoxPR_curve.png" alt="Precision-recall curve, unseen-board test" width="100%"> |
+
+### Caveats
+
+- The unseen-board number comes from a single split and a single training run.
+- There are few boards: only 2 are held out for test and 1 for validation.
+- The dataset has no defect-free images.
+- The two protocols have different training and test sets, so the difference between them is not measured on the same images.
+
+### Threshold Calibration
+
+`scripts/calibrate_thresholds.py` calibrates the decision thresholds:
+
+- thresholds are selected on the **validation split only**, then applied to the test split
+- positives are the labeled images, each containing at least one defect
+- defect-free negatives are 300 × 300 crops from regions without labels (at least 20 px from any labeled box, blank crops skipped), run at image size 224 so the board appears at about the same scale
+- 400 negative crops are used per split
+- the weights calibrated are those of the CPU baseline model (`yolov8n_pcb_baseline/weights/best.pt`)
+
+```bash
+python scripts/calibrate_thresholds.py --weights runs/detect/training_runs/yolov8n_pcb_baseline/weights/best.pt
+python scripts/calibrate_thresholds.py --weights runs/detect/training_runs/yolov8n_pcb_baseline/weights/best.pt --t-fail 0.45 --t-unc 0.10 --tag plateau
+```
+
+#### Two Policies
+
+**Policy v1 (automatic rule).** `T_fail` is the smallest threshold at which at most 2% of defect-free crops are flagged and detection precision is at least 95%. `T_uncertain` is the smallest threshold at which at most 10% of defect-free crops get any detection. The rule selected `T_fail` = 0.10 and `T_uncertain` = 0.05.
+
+**Final choice.** Policy v1 picked the edge of a plateau, which was judged too permissive after reading the validation table:
+
+| Threshold (validation) | Image recall | Detection precision | Defect-free crops flagged |
+| ---: | ---: | ---: | ---: |
+| 0.05 | 100.0% | 93.3% | 5.25% |
+| 0.10 | 99.1% | 95.3% | 1.75% |
+| 0.45 | 99.1% | 97.6% | 1.00% |
+| 0.50 | 98.3% | 97.6% | 1.00% |
+
+The final values are `T_fail` = 0.45 and `T_uncertain` = 0.10, with a detector confidence floor of 0.10. They were set by hand, overriding the rule.
+
+**The test results of policy v1 had been seen before this choice was made.** The test figures for the final thresholds are therefore not a fully untouched held-out result.
+
+| Outcome | v1 validation | v1 test | **Chosen validation** | **Chosen test** |
+| --- | ---: | ---: | ---: | ---: |
+| Defective images → FAIL | 99.1% | 98.3% | **99.1%** | **98.3%** |
+| Defective images → UNCERTAIN | 0.9% | 0.0% | **0.0%** | **0.0%** |
+| Defective images → PASS (false pass) | 0.0% | 1.7% | **0.9%** | **1.7%** |
+| Defect-free crops → FAIL (false alarm) | 1.75% | 2.25% | **1.00%** | **0.75%** |
+| Defect-free crops → UNCERTAIN | 3.50% | 7.00% | **0.75%** | **1.50%** |
+| Defect-free crops → PASS | 94.75% | 90.75% | **98.25%** | **97.75%** |
+
+The PASS rows describe what the thresholds would give with PASS enabled. In all four result columns, each defective image that was marked FAIL had at least one correct detection at or above `T_fail`.
+
+Full tables are in [calibration_summary.json](results/phase2/calibration/calibration_summary.json) (policy v1) and [calibration_summary_plateau.json](results/phase2/calibration/calibration_summary_plateau.json) (chosen policy).
+
+### Limitations of the Calibration
+
+- Rates for defect-free samples are per crop, not per board.
+- The negatives include a lot of plain substrate, so the false-alarm rates are optimistic.
+- The thresholds were tuned on known boards and are not expected to transfer unchanged to unseen boards or to the real camera.
+- The frame-quality cutoffs (brightness 35–200, sharpness 15) are initial values that still need to be recalibrated on real Logitech C270 frames.
+- The calibration run used a maximum brightness cutoff of 225 for its frame-quality statistics; the cutoff has since been lowered to 200. A detection above the thresholds produces `FAIL` or `UNCERTAIN` regardless of frame quality. The reported clean-crop PASS rate is based on detection confidence only: `calibrate_thresholds.py` does not apply the frame-quality check to it. With the check active in the backend, any clean crop judged unusable would be `UNCERTAIN` instead of `PASS`.
 
 ---
 
@@ -277,17 +436,21 @@ The backend loads the YOLO model once when the service starts rather than reload
 
 ## Project Structure
 
+Files tracked in Git:
+
 ```text
 pcb-edge-inspection/
 │
-├── data/
-│   └── pcb_defects/
-│       ├── train/
-│       ├── valid/
-│       ├── test/
-│       └── data.yaml
-│
-├── models/
+├── src/
+│   ├── __init__.py
+│   ├── inference.py
+│   ├── decision_engine.py
+│   ├── quality.py
+│   ├── stream_decider.py
+│   ├── backend.py
+│   ├── camera.py
+│   ├── runtime_info.py
+│   └── api.py
 │
 ├── scripts/
 │   ├── smoke_test.py
@@ -295,26 +458,30 @@ pcb-edge-inspection/
 │   ├── train.py
 │   ├── evaluate.py
 │   ├── benchmark_backend.py
+│   ├── audit_split.py
+│   ├── audit_pairs.py
+│   ├── make_board_split.py
+│   ├── train_experiment.py
+│   ├── calibrate_thresholds.py
 │   ├── create_readme_detection_examples.py
 │   ├── create_readme_latency_chart.py
 │   └── create_readme_demo_gif.py
 │
-├── src/
-│   ├── __init__.py
-│   ├── inference.py
-│   ├── decision_engine.py
-│   ├── backend.py
-│   ├── camera.py
-│   ├── runtime_info.py
-│   └── api.py
+├── tests/
+│   ├── test_decision_engine.py
+│   ├── test_quality.py
+│   └── test_stream_decider.py
+│
+├── results/
+│   └── phase2/
+│       ├── known_boards/
+│       ├── unseen_boards/
+│       └── calibration/
 │
 ├── frontend/
 │   ├── index.html
 │   ├── styles.css
 │   └── app.js
-│
-├── tests/
-│   └── test_decision_engine.py
 │
 ├── git_assets/
 │   ├── system_architecture.png
@@ -324,14 +491,13 @@ pcb-edge-inspection/
 │
 ├── Dockerfile.jetson
 ├── .dockerignore
-├── requirements.txt
+├── .gitattributes
 ├── .gitignore
+├── requirements.txt
 └── README.md
 ```
 
-Dataset images are excluded from Git tracking.
-
-Generated training outputs and PyTorch model weight files are also excluded from Git tracking.
+The `data/`, `runs/` and `training_runs/` folders are ignored by Git, so the dataset and generated training outputs are not in the repository. PyTorch model weight files (`*.pt`) are also ignored.
 
 The TensorRT engine is generated on the target Jetson device and mounted into the application container at runtime rather than being baked into the Docker image. The application code (`src/`) and the dashboard (`frontend/`) are baked into the image.
 
@@ -457,36 +623,68 @@ The inference layer is intentionally separate from application decision logic.
 Inspection decision logic is implemented in:
 
 ```text
-src/decision_engine.py
+src/decision_engine.py    per-frame decision
+src/quality.py            frame-quality check
+src/stream_decider.py     decision across consecutive frames
 ```
 
-Current thresholds:
+### Statuses
+
+| Status | Meaning |
+| --- | --- |
+| `FAIL` | a reliable defect was detected |
+| `UNCERTAIN` | the evidence is not sufficient either way; the reason says why |
+| `PASS` | no detection on usable input; **disabled by default** |
+| `ERROR` | camera or inference failure; never a verdict about the board (produced by `StreamDecider.update_error()`) |
+
+### Per-Frame Decision
+
+Thresholds used by the backend:
 
 ```text
-Reliable defect threshold: 0.60
-Uncertain threshold:       0.40
+Detector confidence floor: 0.10
+FAIL threshold:            0.45
+UNCERTAIN threshold:       0.10
 ```
 
-Current logic:
+Rules, applied in order:
 
 ```text
-Confidence >= 0.60
+Any detection with confidence >= 0.45
 → FAIL
 
-Confidence >= 0.40 and < 0.60
+Otherwise, any detection with confidence >= 0.10
 → UNCERTAIN
 
-No qualifying detection
+Otherwise, frame not usable (too dark, too bright or blurred)
+→ UNCERTAIN
+
+Otherwise, PASS enabled
+→ PASS
+
+Otherwise
 → UNCERTAIN
 ```
 
-The no-detection case is currently treated as `UNCERTAIN` because the available dataset does not contain verified defect-free PCB images.
+### Frame-Quality Check
 
-The decision engine has independent tests covering:
+`src/quality.py` measures mean grayscale brightness and sharpness (variance of the Laplacian). A frame is unusable if it is empty, its brightness is below 35 or above 200, or its sharpness is below 15. A missing detection on such a frame is never treated as evidence of a clean board. A reliable detection still produces `FAIL`.
 
-- reliable defect detection
-- low-confidence detection
-- no-detection behavior
+### Stream Decision
+
+`StreamDecider` combines consecutive frames so that a single false detection, for example from glare or noise, does not decide the result:
+
+- a defect is **confirmed** only if it is seen in at least 3 of the last 5 frames, with the same class and IoU >= 0.3
+- `FAIL` requires a confirmed defect at or above the FAIL threshold
+- `PASS` requires PASS to be enabled and 5 consecutive clean, usable frames
+- an unusable frame counts as no evidence and resets the clean-frame count
+- `reset()` is called when a new board is placed in front of the camera
+
+`StreamDecider` is pure Python and is covered by tests, but it is **not yet connected** to the API or the live camera. Its constructor defaults are 0.60 (FAIL) and 0.40 (UNCERTAIN), so the calibrated thresholds must be passed in when it is integrated.
+
+### PASS Is Disabled by Default
+
+PASS was validated only on defect-free **crops** of known boards, not on whole defect-free boards. It can be enabled with `PCB_ALLOW_PASS=1`. Without it, a frame with no detection is `UNCERTAIN`.
 
 ---
 
@@ -506,6 +704,8 @@ Image
 PCBDefectDetector
    ↓
 Structured detections
+   ↓
+Frame-Quality Check
    ↓
 Decision Engine
    ↓
@@ -535,7 +735,19 @@ Example backend result:
       ]
     }
   ],
-  "inference_pipeline_ms": 47.26
+  "quality": {
+    "ok": true,
+    "reason": "",
+    "brightness": 85.06,
+    "sharpness": 627.65
+  },
+  "thresholds": {
+    "confidence_floor": 0.1,
+    "fail": 0.45,
+    "uncertain": 0.1,
+    "pass_enabled": false
+  },
+  "inference_pipeline_ms": 50.39
 }
 ```
 
@@ -607,9 +819,11 @@ The endpoint returns structured JSON containing:
 - detected defect classes
 - confidence scores
 - bounding boxes
+- frame-quality result (`quality`)
+- decision thresholds in use (`thresholds`)
 - backend pipeline latency
 
-Example:
+Example (the `quality`, `thresholds` and latency fields are omitted here; see [Unified Backend](#unified-backend)):
 
 ```json
 {
@@ -699,6 +913,10 @@ The camera is opened on first use, so the API starts normally on machines withou
 | `PCB_CAMERA_INDEX` | `0` | V4L2 camera index (`/dev/video0`) |
 | `PCB_BOARD` | unset | board name reported by `/runtime`; pass it from the host at `docker run` |
 | `PCB_MODEL_LABEL` | `YOLOv8n` | model label reported by `/runtime` |
+| `PCB_CONF_FLOOR` | `0.10` | detector confidence floor; must not be above the UNCERTAIN threshold |
+| `PCB_FAIL_THRESHOLD` | `0.45` | confidence at or above which a detection produces `FAIL` |
+| `PCB_UNCERTAIN_THRESHOLD` | `0.10` | confidence at or above which a detection produces `UNCERTAIN` |
+| `PCB_ALLOW_PASS` | `0` | set to `1` to enable `PASS` |
 
 ### Interactive API Documentation
 
@@ -739,10 +957,13 @@ The operator dashboard (`frontend/`) is a static HTML, CSS and JavaScript applic
 
 ### Result Panel
 
-- FAIL / UNCERTAIN badge, defect count, class and confidence of each detection, and the decision reason
+- a status badge with its own style for `FAIL`, `UNCERTAIN` and `PASS` (`PASS` is only returned when it is enabled)
+- for these statuses: the defect count, the class and confidence of each detection (or "No qualifying detections"), and the backend's reason text under **Decision**. An `UNCERTAIN` reason, including an unusable-frame reason, is shown exactly as returned
 - bounding boxes drawn over the image, positioned from the image's actual rendered size and redrawn when the window is resized
 - pipeline latency of the inspection request
-- a neutral ERROR badge for request or camera failures, so an error is never shown as a defect verdict
+- a neutral `ERROR` badge when an inspection request or a frame capture fails, so an error is never shown as a defect verdict. The error message appears under **Decision** (the server's `detail` text where there is one), the defect count and latency show "—", and the detection list is cleared
+- if the live preview itself fails, the camera view shows "Camera unavailable" with a message instead of the `ERROR` badge
+- the `quality` and `thresholds` response fields are not displayed separately
 - previous results are cleared whenever a new image is loaded or the input mode changes
 
 The **Runtime** panel, header status chips and footer show the device, inference engine, precision, model and input size reported by `GET /runtime`. Values the backend cannot determine are shown as "—".
@@ -764,17 +985,19 @@ The **Runtime** panel, header status chips and footer show the device, inference
 
 ## Backend Tests
 
-The decision engine can be tested using:
+The tests can be run from the repository root (requires `pytest`):
 
 ```bash
-python tests/test_decision_engine.py
+python -m pytest tests -q
 ```
 
-Current tests verify:
+There are currently 33 tests:
 
-- high-confidence defects produce `FAIL`
-- medium-confidence detections produce `UNCERTAIN`
-- no detections produce `UNCERTAIN`
+| File | Tests | Covers |
+| --- | ---: | --- |
+| `tests/test_decision_engine.py` | 9 | `FAIL` and `UNCERTAIN` rules, threshold boundaries, `PASS` off by default, no `PASS` on an unusable frame |
+| `tests/test_quality.py` | 7 | good, dark, bright, washed-out, blurred, grayscale and empty frames |
+| `tests/test_stream_decider.py` | 17 | IoU, k-of-N confirmation, clean-frame counting for `PASS`, unusable frames, reset, `ERROR` handling |
 
 Additional automated API and inference tests are planned.
 
@@ -810,9 +1033,11 @@ Two image versions exist:
 | Image | Contents |
 | --- | --- |
 | `pcb-edge-inspection:jetson-v2` | backend only. The benchmarks and validation in this README were measured on this image. |
-| `pcb-edge-inspection:jetson-v3` | current image: the same backend plus the operator dashboard and camera support. The inference code path is unchanged. |
+| `pcb-edge-inspection:jetson-v3` | latest built image: the `jetson-v2` backend plus the operator dashboard and camera support, with the inference code path unchanged from `jetson-v2`. |
 
-The current image is built using:
+The `jetson-v3` image was built **before** the decision engine v2 and frame-quality check changes. `src/` is baked into the image, so the built image does not contain them. It must be rebuilt before the final Jetson benchmark.
+
+The image is built from the current source using:
 
 ```bash
 docker build \
@@ -1133,6 +1358,15 @@ These checks cover function, not performance. The latency benchmarks above were 
 - [ ] automated API and frontend tests
 - [ ] defect-free PCB validation
 
+### Phase 2
+
+- [x] leakage audit of the original dataset split
+- [x] unseen-board evaluation with whole boards held out
+- [x] threshold calibration on the validation split
+- [x] decision engine v2 (frame-quality check, optional `PASS`, stream decider)
+- [x] calibrated thresholds and quality check wired into the backend
+- [ ] `jetson-v3` image rebuilt with the Phase 2 backend
+
 ---
 
 ## Current Status
@@ -1150,9 +1384,9 @@ NVIDIA Jetson Orin Nano GPU
     ↓
 Structured Defect Detection
     ↓
-Decision Engine
+Frame-Quality Check + Decision Engine
     ↓
-FAIL / UNCERTAIN
+FAIL / UNCERTAIN (PASS optional, off by default)
     ↓
 JSON Response
 ```
@@ -1177,6 +1411,9 @@ The project currently provides:
 - USB camera preview and capture-and-inspect on the Jetson
 - runtime information detected from the deployed engine instead of hard-coded
 - Docker image that carries the application code and dashboard
+- leakage audit of the original dataset split
+- unseen-board evaluation with whole boards held out
+- decision thresholds calibrated on the validation split
 
 The Jetson deployment reduced average warm end-to-end backend latency from approximately **40.20 ms with PyTorch GPU inference to 23.69 ms with TensorRT FP16**, while preserving nearly identical predictions on the representative held-out samples tested.
 
@@ -1186,14 +1423,13 @@ The Jetson deployment reduced average warm end-to-end backend latency from appro
 
 The primary remaining development tasks are:
 
-1. Add continuous live camera inspection (per-frame detection with overlay).
+1. Add continuous stream inspection on the live camera using `StreamDecider`, with per-frame detection and overlay.
 2. Evaluate the model on real camera images across lighting, distance, angle, blur and exposure. The training data is a public dataset of controlled images, and camera performance has not been measured yet.
-3. Audit the dataset split for near-duplicate crops of the same source board photo, and re-evaluate the held-out results if any are found.
+3. Collect a small real-camera validation set, and use it to recalibrate the frame-quality cutoffs and check the decision thresholds.
 4. Evaluate the TensorRT engine across the complete held-out test set. It has so far been validated on representative samples.
-5. Calibrate the decision thresholds on validation data, and reconcile the detector's minimum confidence (0.25) with the decision engine's lower threshold (0.40).
-6. Add automated API and frontend tests.
-7. Add verified defect-free PCB images so that a scientifically supported `PASS` decision can be introduced.
-8. Extend performance analysis with additional edge metrics such as sustained throughput, power consumption, and resource utilization, and re-benchmark `jetson-v3`.
+5. Add automated API and frontend tests.
+6. Validate `PASS` on whole defect-free boards before enabling it. It has so far been checked only on defect-free crops of known boards.
+7. Extend performance analysis with additional edge metrics such as sustained throughput, power consumption, and resource utilization, and re-benchmark `jetson-v3`.
 
 ---
 
