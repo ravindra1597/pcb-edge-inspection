@@ -447,6 +447,7 @@ pcb-edge-inspection/
 │   ├── decision_engine.py
 │   ├── quality.py
 │   ├── stream_decider.py
+│   ├── stream_session.py
 │   ├── backend.py
 │   ├── camera.py
 │   ├── runtime_info.py
@@ -463,6 +464,7 @@ pcb-edge-inspection/
 │   ├── make_board_split.py
 │   ├── train_experiment.py
 │   ├── calibrate_thresholds.py
+│   ├── eval_precision.py
 │   ├── create_readme_detection_examples.py
 │   ├── create_readme_latency_chart.py
 │   └── create_readme_demo_gif.py
@@ -470,7 +472,9 @@ pcb-edge-inspection/
 ├── tests/
 │   ├── test_decision_engine.py
 │   ├── test_quality.py
-│   └── test_stream_decider.py
+│   ├── test_stream_decider.py
+│   ├── test_stream_session.py
+│   └── test_stream_api.py
 │
 ├── results/
 │   └── phase2/
@@ -680,7 +684,7 @@ Otherwise
 - an unusable frame counts as no evidence and resets the clean-frame count
 - `reset()` is called when a new board is placed in front of the camera
 
-`StreamDecider` is pure Python and is covered by tests, but it is **not yet connected** to the API or the live camera. Its constructor defaults are 0.60 (FAIL) and 0.40 (UNCERTAIN), so the calibrated thresholds must be passed in when it is integrated.
+`StreamDecider` is pure Python and is covered by tests. The API uses it for [Live Inspection](#live-inspection), passing in the calibrated thresholds; its constructor defaults remain 0.60 (FAIL) and 0.40 (UNCERTAIN).
 
 ### PASS Is Disabled by Default
 
@@ -775,6 +779,9 @@ GET  /camera/status     camera state
 GET  /camera/stream     live MJPEG preview
 GET  /camera/snapshot   single JPEG from the camera
 POST /inspect           inspect an uploaded or captured image
+POST /stream/start      start a new live session (new board)
+POST /stream/step       inspect the camera's latest frame
+GET  /stream/summary    running summary of the live session
 ```
 
 ### Health Endpoint
@@ -944,6 +951,109 @@ Example response:
 
 ---
 
+## Live Inspection
+
+Live inspection runs the detector continuously on the camera attached to the machine running the backend, and decides across several frames instead of one.
+
+### Stream Endpoints
+
+| Endpoint | Description |
+| --- | --- |
+| `POST /stream/start` | starts a new session (a new board): resets the frame window and the counters, and returns the empty summary |
+| `POST /stream/step` | the server grabs the camera's latest frame, runs detection and the frame-quality check, applies the stream decision and returns it; no image is uploaded |
+| `GET /stream/summary` | the running summary of the current session |
+
+A camera or inference failure is returned as status `ERROR` with HTTP 200, so the live view keeps running. There is **one global session**, intended for one camera and one operator.
+
+Shape of a `/stream/step` response for a defect seen on three consecutive frames. Measured values are shown as placeholders:
+
+```jsonc
+{
+  "status": "FAIL",
+  "reason": "Confirmed defect(s) in 3 of the last 5 frames: mouse_bite",
+  "confirmed_defects": [
+    { "class_id": 1, "class_name": "mouse_bite", "confidence": <number>, "bbox": [<x1>, <y1>, <x2>, <y2>] }
+  ],
+  "unconfirmed_defects": [],
+  "clean_frames": 0,
+  "frames_in_window": 3,
+  "frame_count": 3,
+  "detections": [
+    { "class_id": 1, "class_name": "mouse_bite", "confidence": <number>, "bbox": [<x1>, <y1>, <x2>, <y2>] }
+  ],
+  "image_width": <number>,
+  "image_height": <number>,
+  "quality": { "ok": true, "reason": "", "brightness": <number>, "sharpness": <number> },
+  "latency_ms": <number>,
+  "thresholds": { "confidence_floor": 0.1, "fail": 0.45, "uncertain": 0.1, "pass_enabled": false },
+  "summary": {
+    "frames": 3,
+    "elapsed_s": <number>,
+    "fps": <number>,
+    "avg_latency_ms": <number>,
+    "max_latency_ms": <number>,
+    "status_counts": { "FAIL": 1, "UNCERTAIN": 2, "PASS": 0, "ERROR": 0 },
+    "confirmed_defect_frames": { "mouse_bite": 1 },
+    "unusable_frames": 0,
+    "history": ["UNCERTAIN", "UNCERTAIN", "FAIL"],
+    "last_status": "FAIL",
+    "pass_enabled": false
+  }
+}
+```
+
+On an `ERROR` step, `detections` is empty and `image_width`, `image_height`, `quality` and `latency_ms` are `null`.
+
+### Stream Decision
+
+The session (`src/stream_session.py`) wraps `StreamDecider` with the same thresholds as the single-image path (detector floor 0.10, FAIL 0.45, UNCERTAIN 0.10) and the same `PCB_ALLOW_PASS` flag, and keeps the running counters.
+
+- a defect is **confirmed** only if it is seen in at least 3 of the last 5 frames, at IoU >= 0.3 and with the same class
+- `FAIL` requires a confirmed defect whose confidence is at or above the FAIL threshold
+- an unusable frame gives no evidence either way: it cannot confirm a defect or count as clean
+- `PASS` stays disabled unless `PCB_ALLOW_PASS=1`
+
+### Dashboard Live Mode
+
+- a **Start / Stop Live Inspection** button in the Live Camera tab; the page polls `/stream/step` about every 100 ms
+- an overlay on the live feed:
+  - red box: confirmed and above the FAIL threshold
+  - solid amber box: confirmed but low confidence
+  - dashed amber box with "?": seen in this frame, not yet confirmed
+- a verdict strip of the last 40 frames
+- a session summary: frames, speed, average latency, elapsed time, counts of `FAIL` / `UNCERTAIN` / `PASS` / `ERROR`, frames with a confirmed defect per class, and frames rejected as unusable. The **Session Summary** card is shown only in the Live Camera view and is hidden in Upload mode
+- a **New board** button that starts a new session
+- the detection list marks unconfirmed detections and shows only the 5 strongest, with a "+ N more" line
+- the camera workspace stays pinned while the result column scrolls
+
+### Jetson Measurements
+
+Measured in two screen recordings on the Jetson (`jetson-v5`, TensorRT FP16, Logitech C270 at 1280 × 720):
+
+| Measurement | Result |
+| --- | --- |
+| Frame rate | about 10 frames per second (the loop is paced at 100 ms) |
+| Average step latency, recording 1 | 34.3 ms over 172 frames |
+| Average step latency, recording 2 | 38.7 ms |
+
+The latency is measured by the server, starting at the frame grab and covering detection and the frame-quality check. **This is not a formal benchmark.**
+
+### Live Inspection Observations (Informal)
+
+These observations come from the same screen recordings. They are **not a validation**: the scenes were not labelled with ground truth.
+
+1. **Camera looking at a room, not a PCB** (a closet with doors and clothes): 244 of 246 frames returned `FAIL`, with confirmed `missing_hole`, `open_circuit` and `mouse_bite` detections at about 50–65% confidence. The model has only ever seen PCB crops, and nothing checks that a board is in view. A static scene gives the same false detection on every frame, so the 3-of-5 confirmation cannot remove it.
+2. **A real green PCB in front of the camera**, about 180 frames: no `FAIL` frames. Every frame was `UNCERTAIN` (`PASS` is disabled), and 2 frames had a confirmed low-confidence `open_circuit`. The true condition of this board was not recorded, so this does not show that it is defect-free.
+3. **Moving or covering the camera** (motion blur, dark frames): single frames showed many `open_circuit` detections at up to 100% confidence. They stayed unconfirmed and the session stayed `UNCERTAIN`, where a single-frame decision would have returned `FAIL` on those frames. The quality check rejected 17 to 18 frames as unusable in that session.
+
+Conclusions:
+
+- there is **no board-presence check**, so a non-PCB scene can produce a false `FAIL`
+- temporal confirmation filtered flicker and motion artefacts, but it does not remove persistent static false positives
+- `PASS` stays disabled by default
+
+---
+
 ## Operator Dashboard
 
 The operator dashboard (`frontend/`) is a static HTML, CSS and JavaScript application served by the same FastAPI process at `/`. It needs no separate web server and no build step.
@@ -953,7 +1063,7 @@ The operator dashboard (`frontend/`) is a static HTML, CSS and JavaScript applic
 | Mode | Workflow |
 | --- | --- |
 | Upload Image | Select or drag and drop a JPG, JPEG, PNG or BMP image, preview it, then run **Inspect PCB**. |
-| Live Camera | Watch a live preview from the camera attached to the machine running the backend. **Capture Frame** freezes the current frame, **Inspect PCB** inspects it, and **Resume Live** returns to the preview. |
+| Live Camera | Watch a live preview from the camera attached to the machine running the backend. **Capture Frame** freezes the current frame, **Inspect PCB** inspects it, and **Resume Live** returns to the preview. **Start Live Inspection** inspects frames continuously (see [Live Inspection](#live-inspection)). |
 
 ### Result Panel
 
@@ -976,7 +1086,10 @@ The **Runtime** panel, header status chips and footer show the device, inference
 
 ### Current Limitations
 
-- Camera input is capture-and-inspect. Continuous live inspection is not implemented yet.
+- Live inspection supports one session at a time (one camera, one operator).
+- Live results are fetched by polling `/stream/step`, not over WebSockets.
+- There is no board-presence check, so a scene without a PCB can produce a false `FAIL`.
+- `PASS` is disabled by default.
 - The camera backend uses V4L2, so camera features target the Jetson (Linux). On other platforms the API and image upload work normally, and the Live Camera tab reports that the camera is unavailable.
 - The model was trained on a public dataset of controlled PCB images. Its performance on frames from the USB camera has not been evaluated yet.
 - Dashboard behaviour has been verified manually. There are no automated frontend tests in the repository yet.
@@ -991,15 +1104,17 @@ The tests can be run from the repository root (requires `pytest`):
 python -m pytest tests -q
 ```
 
-There are currently 33 tests:
+There are currently 49 tests:
 
 | File | Tests | Covers |
 | --- | ---: | --- |
 | `tests/test_decision_engine.py` | 9 | `FAIL` and `UNCERTAIN` rules, threshold boundaries, `PASS` off by default, no `PASS` on an unusable frame |
 | `tests/test_quality.py` | 7 | good, dark, bright, washed-out, blurred, grayscale and empty frames |
 | `tests/test_stream_decider.py` | 17 | IoU, k-of-N confirmation, clean-frame counting for `PASS`, unusable frames, reset, `ERROR` handling |
+| `tests/test_stream_session.py` | 7 | session counters, per-class confirmed-defect tally, unusable and error frames, reset, history cap, `PASS` flag |
+| `tests/test_stream_api.py` | 9 | `/stream` endpoints, confirmation on the third frame, new-board reset, camera failures as `ERROR`, a check that `/inspect` still works, and a check that the reported pipeline time includes image decoding. The model and the camera are stubbed |
 
-Additional automated API and inference tests are planned.
+The browser behavior of live inspection was checked with ad-hoc headless-browser scripts that are not in the repository. There are no automated frontend tests in the repository yet.
 
 ---
 
@@ -1028,13 +1143,14 @@ CUDA GPU access was verified from inside the NVIDIA container.
 
 ## Jetson Docker Image
 
-Three image versions exist:
+Four image versions exist:
 
 | Image | Contents |
 | --- | --- |
 | `pcb-edge-inspection:jetson-v2` | backend only. The benchmarks and validation in this README were measured on this image. |
 | `pcb-edge-inspection:jetson-v3` | the `jetson-v2` backend plus the operator dashboard and camera support, with the inference code path unchanged from `jetson-v2`. |
-| `pcb-edge-inspection:jetson-v4` | latest image: `jetson-v3` plus decision engine v2, the frame-quality check and the calibrated thresholds. Built from commit `541d385`. |
+| `pcb-edge-inspection:jetson-v4` | `jetson-v3` plus decision engine v2, the frame-quality check and the calibrated thresholds. Built from commit `541d385`. |
+| `pcb-edge-inspection:jetson-v5` | latest image: `jetson-v4` plus live stream inspection and the dashboard live mode. |
 
 `src/` is baked into the image. The `jetson-v3` image was built before the decision engine v2 and frame-quality check changes and does not contain them; `jetson-v4` does. It was built from a fresh clone of the repository at commit `541d385`; only the `COPY` layers were rebuilt, and the `pip` layers were cached from `jetson-v3`.
 
@@ -1043,7 +1159,7 @@ The image is built from the current source using:
 ```bash
 docker build \
   -f Dockerfile.jetson \
-  -t pcb-edge-inspection:jetson-v4 \
+  -t pcb-edge-inspection:jetson-v5 \
   .
 ```
 
@@ -1069,7 +1185,7 @@ docker run -d --rm \
   -e PCB_BOARD="$(tr -d '\0' < /proc/device-tree/model)" \
   -v /path/to/best.engine:/models/best.engine:ro \
   --name pcb-edge-api \
-  pcb-edge-inspection:jetson-v4
+  pcb-edge-inspection:jetson-v5
 ```
 
 - `--device /dev/video0` gives the container access to the USB camera. Omit it if no camera is attached; image upload still works and the Live Camera tab reports the camera as unavailable.
@@ -1345,6 +1461,28 @@ The two warm requests are roughly 6–7 ms slower than the 23.69 ms average warm
 
 Passing the decoded frame to the detector instead of the file path is a possible optimization. It has not been implemented.
 
+### `jetson-v5` Smoke Test
+
+The same `mouse_bite` validation image was sent through the upload path (`/inspect`) on `jetson-v5`. This path now decodes the image once and passes the array to the model. The `inference_pipeline_ms` timer starts before the image is decoded, so the reported time includes that decode.
+
+| Field | Result |
+| --- | --- |
+| Status | `FAIL` |
+| Confidence | 0.7138 |
+| `inference_pipeline_ms`, first request (engine load) | 2824.67 |
+| `inference_pipeline_ms`, five warm requests | 28.69, 26.55, 25.83, 28.34, 24.97 |
+| Warm mean (range) | 26.9 ms (25.0 to 28.7) |
+
+Comparison with the earlier images. All of these are to be read as smoke-test figures, **not benchmarks**:
+
+| Image | Warm `inference_pipeline_ms` | Image decodes | Frame-quality check | Detector floor |
+| --- | --- | ---: | --- | ---: |
+| `jetson-v2` | 23.69 (average) | 1 | no | 0.25 |
+| `jetson-v4` | 29.84 and 30.82 | 2 | yes | 0.10 |
+| `jetson-v5` | 26.9 (mean of 5) | 1 | yes | 0.10 |
+
+The drop of about 3 ms from `jetson-v4` is consistent with removing the second decode. The remaining difference of about 3 ms over `jetson-v2` is probably due to the quality check and the lower detector floor, but **this has not been isolated**. A proper repeated benchmark is still to do.
+
 ### Camera Frame Check
 
 30 saved Logitech C270 frames (`cam_000` to `cam_029`), taken during earlier camera tests, were sent to `/inspect` on `jetson-v4`. The scene content of these frames was not recorded.
@@ -1396,7 +1534,7 @@ This is an informal smoke test, **not a validation**. Because the scene was not 
 - [x] USB camera capture verified on the Jetson (Logitech C270)
 - [x] camera preview and capture-and-inspect
 - [x] Jetson image carrying the application and dashboard (`jetson-v3`)
-- [ ] continuous live camera inspection
+- [x] continuous live camera inspection
 - [ ] real-camera robustness evaluation
 - [ ] automated API and frontend tests
 - [ ] defect-free PCB validation
@@ -1411,6 +1549,15 @@ This is an informal smoke test, **not a validation**. Because the scene was not 
 - [x] Jetson image rebuilt with the Phase 2 backend (`jetson-v4`)
 - [x] `jetson-v4` smoke test on the Jetson
 
+### Live Inspection
+
+- [x] `/stream/start`, `/stream/step` and `/stream/summary` endpoints
+- [x] stream decision with the calibrated thresholds
+- [x] dashboard live mode with overlay, verdict strip and session summary
+- [x] stream session and stream API tests
+- [x] `jetson-v5` smoke test and informal live recordings
+- [ ] board-presence check
+
 ---
 
 ## Current Status
@@ -1418,7 +1565,7 @@ This is an informal smoke test, **not a validation**. Because the scene was not 
 The complete backend and edge-deployment pipeline is operational:
 
 ```text
-PCB Image
+PCB Image or Live Camera Frame
     ↓
 FastAPI
     ↓
@@ -1428,7 +1575,7 @@ NVIDIA Jetson Orin Nano GPU
     ↓
 Structured Defect Detection
     ↓
-Frame-Quality Check + Decision Engine
+Frame-Quality Check + Decision Engine (stream decision in live mode)
     ↓
 FAIL / UNCERTAIN (PASS optional, off by default)
     ↓
@@ -1453,6 +1600,7 @@ The project currently provides:
 - representative TensorRT validation across all three classes
 - browser-based operator dashboard with bounding-box overlay
 - USB camera preview and capture-and-inspect on the Jetson
+- live stream inspection with multi-frame defect confirmation and a session summary
 - runtime information detected from the deployed engine instead of hard-coded
 - Docker image that carries the application code and dashboard
 - leakage audit of the original dataset split
@@ -1467,15 +1615,15 @@ The Jetson deployment reduced average warm end-to-end backend latency from appro
 
 The primary remaining development tasks are:
 
-1. Add continuous stream inspection on the live camera using `StreamDecider`, with per-frame detection and overlay.
-2. Evaluate the model on real camera images across lighting, distance, angle, blur and exposure. The training data is a public dataset of controlled images, and camera performance has not been measured yet.
-3. Collect a small real-camera validation set, and use it to recalibrate the frame-quality cutoffs and check the decision thresholds.
-4. Evaluate the TensorRT engine across the complete held-out test set. It has so far been validated on representative samples.
-5. Add automated API and frontend tests.
-6. Validate `PASS` on whole defect-free boards before enabling it. It has so far been checked only on defect-free crops of known boards.
-7. Extend performance analysis with additional edge metrics such as sustained throughput, power consumption, and resource utilization.
-8. Re-benchmark `jetson-v4` properly, and isolate the latency difference from the 23.69 ms `jetson-v2` result.
-9. Recalibrate the frame-quality cutoffs on deliberate C270 captures of real boards.
+1. Collect a real-camera validation set on labelled boards, and use it to evaluate the model across lighting, distance, angle, blur and exposure and to check the decision thresholds.
+2. Add a board-presence check, so that a scene without a PCB cannot produce `FAIL`.
+3. Validate `PASS` on whole defect-free boards before enabling it. It has so far been checked only on defect-free crops of known boards.
+4. Recalibrate the frame-quality cutoffs on deliberate C270 captures of real boards.
+5. Run a proper repeated Jetson benchmark of `jetson-v5`, and isolate the remaining latency difference from `jetson-v2`.
+6. Evaluate the TensorRT engine across the complete held-out test set. It has so far been validated on representative samples.
+7. Add automated frontend tests, and extend the API and inference tests.
+8. Extend performance analysis with additional edge metrics such as sustained throughput, power consumption, and resource utilization.
+9. Optionally, add CSV export of the live session log.
 
 ---
 
