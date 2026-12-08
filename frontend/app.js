@@ -93,6 +93,9 @@ function setMode(mode) {
     if (uploadActive) {
         stopCameraPreview();
 
+        // The live session summary belongs to the camera view.
+        liveSessionCard.classList.add("hidden");
+
         captureButton.disabled = true;
         liveInspectionButton.disabled = true;
 

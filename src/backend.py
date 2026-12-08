@@ -72,12 +72,20 @@ class PCBInspectionBackend:
 
     def inspect(self, image_path):
         """Inspect one image file (upload or saved capture)."""
+        # The timer starts before the file is decoded, so the reported
+        # pipeline time covers reading the image as well as inference.
+        start_time = perf_counter()
+
         frame = cv2.imread(str(image_path))
 
         if frame is None:
             raise ValueError(f"Could not read image: {image_path}")
 
-        return self.inspect_frame(frame, label=str(image_path))
+        return self.inspect_frame(
+            frame,
+            label=str(image_path),
+            start_time=start_time,
+        )
 
     def analyze_frame(self, frame, label="frame"):
         """
@@ -97,9 +105,10 @@ class PCBInspectionBackend:
 
         return detection_result
 
-    def inspect_frame(self, frame, label="frame"):
+    def inspect_frame(self, frame, label="frame", start_time=None):
         """Inspect one decoded frame with the single-image decision."""
-        start_time = perf_counter()
+        if start_time is None:
+            start_time = perf_counter()
 
         analysis = self.analyze_frame(frame, label=label)
         quality = analysis["quality"]

@@ -173,3 +173,27 @@ def test_single_image_inspect_still_works(client, tmp_path):
     assert r.status_code == 200
     body = r.json()
     assert body["status"] == "FAIL" and body["image"] == "board.jpg"
+
+
+def test_inspect_timer_includes_image_decoding(client, tmp_path, monkeypatch):
+    """inference_pipeline_ms must cover reading the file, not only inference."""
+    import time
+
+    import cv2
+
+    import src.backend as backend_module
+
+    real_imread = cv2.imread
+
+    def slow_imread(path, *args):
+        time.sleep(0.15)
+        return real_imread(path, *args)
+
+    monkeypatch.setattr(backend_module.cv2, "imread", slow_imread)
+
+    path = tmp_path / "board.jpg"
+    cv2.imwrite(str(path), client.fake_camera.frame)
+    with open(path, "rb") as f:
+        body = client.post("/inspect", files={"file": ("board.jpg", f, "image/jpeg")}).json()
+
+    assert body["inference_pipeline_ms"] >= 150
