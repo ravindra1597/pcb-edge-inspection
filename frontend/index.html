@@ -201,6 +201,11 @@
 
                         </div>
 
+                        <canvas
+                            id="liveCanvas"
+                            class="live-canvas"
+                        ></canvas>
+
                     </div>
 
 
@@ -327,7 +332,7 @@
 
                         <div class="summary-row">
 
-                            <span>
+                            <span id="defectLabel">
                                 Detected defects
                             </span>
 
@@ -358,6 +363,110 @@
                         </div>
 
                     </div>
+
+                </section>
+
+
+                <!-- LIVE SESSION -->
+                <section
+                    id="liveSessionCard"
+                    class="result-card live-session-card hidden"
+                >
+
+                    <div class="card-heading">
+
+                        <div>
+                            <p class="eyebrow">
+                                Live inspection
+                            </p>
+
+                            <h2>
+                                Session Summary
+                            </h2>
+                        </div>
+
+                        <button
+                            id="newBoardButton"
+                            class="secondary-button compact-button"
+                            type="button"
+                        >
+                            New board
+                        </button>
+
+                    </div>
+
+                    <div
+                        id="verdictStrip"
+                        class="verdict-strip"
+                        aria-label="Verdict of the most recent frames"
+                    ></div>
+
+                    <p class="strip-caption">
+                        Last 40 frames, oldest on the left.
+                    </p>
+
+                    <div class="session-stats">
+
+                        <div class="session-stat">
+                            <span>Frames</span>
+                            <strong id="sessFrames">0</strong>
+                        </div>
+
+                        <div class="session-stat">
+                            <span>Speed</span>
+                            <strong id="sessFps">—</strong>
+                        </div>
+
+                        <div class="session-stat">
+                            <span>Avg latency</span>
+                            <strong id="sessLatency">—</strong>
+                        </div>
+
+                        <div class="session-stat">
+                            <span>Elapsed</span>
+                            <strong id="sessElapsed">—</strong>
+                        </div>
+
+                    </div>
+
+                    <div class="session-counts">
+
+                        <div class="count-chip fail">
+                            <span>FAIL</span>
+                            <strong id="sessFail">0</strong>
+                        </div>
+
+                        <div class="count-chip uncertain">
+                            <span>UNCERTAIN</span>
+                            <strong id="sessUncertain">0</strong>
+                        </div>
+
+                        <div class="count-chip pass">
+                            <span>PASS</span>
+                            <strong id="sessPass">0</strong>
+                        </div>
+
+                        <div class="count-chip error">
+                            <span>ERROR</span>
+                            <strong id="sessError">0</strong>
+                        </div>
+
+                    </div>
+
+                    <div class="session-row">
+                        <span>Frames with a confirmed defect</span>
+                        <strong id="sessTally">None</strong>
+                    </div>
+
+                    <div class="session-row">
+                        <span>Frames rejected as unusable</span>
+                        <strong id="sessUnusable">0</strong>
+                    </div>
+
+                    <p
+                        id="sessPassNote"
+                        class="session-note"
+                    ></p>
 
                 </section>
 

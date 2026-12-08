@@ -71,14 +71,41 @@ class PCBInspectionBackend:
         }
 
     def inspect(self, image_path):
+        """Inspect one image file (upload or saved capture)."""
+        frame = cv2.imread(str(image_path))
+
+        if frame is None:
+            raise ValueError(f"Could not read image: {image_path}")
+
+        return self.inspect_frame(frame, label=str(image_path))
+
+    def analyze_frame(self, frame, label="frame"):
+        """
+        Detection and frame-quality check for one decoded frame.
+        No decision is made here, so the single-image path and the
+        live stream path can each apply their own decision logic.
+        """
         start_time = perf_counter()
 
-        detection_result = self.detector.predict(image_path)
+        detection_result = self.detector.predict_frame(frame, label=label)
+        quality = assess_frame_quality(frame)
 
-        quality = assess_frame_quality(cv2.imread(str(image_path)))
+        detection_result["quality"] = quality
+        detection_result["analysis_ms"] = (
+            (perf_counter() - start_time) * 1000
+        )
+
+        return detection_result
+
+    def inspect_frame(self, frame, label="frame"):
+        """Inspect one decoded frame with the single-image decision."""
+        start_time = perf_counter()
+
+        analysis = self.analyze_frame(frame, label=label)
+        quality = analysis["quality"]
 
         decision = make_decision(
-            detection_result["detections"],
+            analysis["detections"],
             fail_threshold=self.fail_threshold,
             uncertain_threshold=self.uncertain_threshold,
             quality_ok=quality["ok"],
@@ -89,13 +116,13 @@ class PCBInspectionBackend:
         elapsed_ms = (perf_counter() - start_time) * 1000
 
         return {
-            "image": detection_result["image"],
-            "image_width": detection_result["image_width"],
-            "image_height": detection_result["image_height"],
+            "image": analysis["image"],
+            "image_width": analysis["image_width"],
+            "image_height": analysis["image_height"],
             "status": decision["status"],
             "reason": decision["reason"],
-            "defect_count": detection_result["defect_count"],
-            "detections": detection_result["detections"],
+            "defect_count": analysis["defect_count"],
+            "detections": analysis["detections"],
             "quality": quality,
             "thresholds": self.thresholds(),
             "inference_pipeline_ms": round(elapsed_ms, 2),

@@ -61,6 +61,8 @@ let lastDrawArgs = null;
 ======================================== */
 
 function setMode(mode) {
+    stopLiveInspection();
+
     currentMode = mode;
 
     resetResultPanel();
@@ -116,8 +118,8 @@ function setMode(mode) {
         inspectButton.disabled = true;
 
         /*
-         * Live inspection is a later phase and stays disabled.
-         * Capture Frame is enabled by startCameraPreview().
+         * Capture Frame and Start Live Inspection are enabled by
+         * startCameraPreview() once the stream is requested.
          */
         liveInspectionButton.disabled = true;
 
@@ -446,6 +448,9 @@ function setInspectionLoading(isLoading) {
 ======================================== */
 
 function displayInspectionResult(result) {
+    defectLabel.textContent =
+        "Detected defects";
+
     resultEmptyState.classList.add(
         "hidden"
     );
@@ -849,6 +854,7 @@ function startCameraPreview() {
 
     captureButton.textContent = "Capture Frame";
     captureButton.disabled = false;
+    liveInspectionButton.disabled = false;
 
     cameraTitle.textContent = "Jetson Camera";
     cameraMessage.textContent =
@@ -871,6 +877,7 @@ function stopCameraPreview() {
 
     cameraFrozen = false;
     captureButton.textContent = "Capture Frame";
+    liveInspectionButton.disabled = true;
 }
 
 
@@ -903,7 +910,10 @@ async function showCameraUnavailable() {
 
     cameraPlaceholder.classList.remove("hidden");
 
+    stopLiveInspection();
+
     captureButton.disabled = true;
+    liveInspectionButton.disabled = true;
 }
 
 
@@ -985,6 +995,7 @@ async function handleCaptureClick() {
         cameraFeed.removeAttribute("src");
         cameraFrozen = true;
         captureButton.textContent = "Resume Live";
+        liveInspectionButton.disabled = true;
 
     } catch (error) {
         captureButton.textContent = "Capture Frame";
@@ -1074,6 +1085,8 @@ async function loadRuntimeInfo() {
 ======================================== */
 
 function resetResultPanel() {
+    defectLabel.textContent = "Detected defects";
+
     resultContent.classList.add("hidden");
     resultEmptyState.classList.remove("hidden");
 
@@ -1086,6 +1099,460 @@ function resetResultPanel() {
 
     clearDetectionCanvas();
 }
+
+
+/* ========================================
+   LIVE INSPECTION
+   The server grabs the camera frame itself, runs the detector and applies
+   the stream decision (a defect must be seen in 3 of the last 5 frames).
+   This page only asks for the next step and draws what comes back.
+======================================== */
+
+const liveCanvas =
+    document.getElementById("liveCanvas");
+
+const liveSessionCard =
+    document.getElementById("liveSessionCard");
+
+const newBoardButton =
+    document.getElementById("newBoardButton");
+
+const verdictStrip =
+    document.getElementById("verdictStrip");
+
+const defectLabel =
+    document.getElementById("defectLabel");
+
+const sessFrames = document.getElementById("sessFrames");
+const sessFps = document.getElementById("sessFps");
+const sessLatency = document.getElementById("sessLatency");
+const sessElapsed = document.getElementById("sessElapsed");
+const sessFail = document.getElementById("sessFail");
+const sessUncertain = document.getElementById("sessUncertain");
+const sessPass = document.getElementById("sessPass");
+const sessError = document.getElementById("sessError");
+const sessTally = document.getElementById("sessTally");
+const sessUnusable = document.getElementById("sessUnusable");
+const sessPassNote = document.getElementById("sessPassNote");
+
+const LIVE_INTERVAL_MS = 100;
+const LIVE_ERROR_RETRY_MS = 1000;
+const HISTORY_SLOTS = 40;
+
+let liveRunning = false;
+let liveToken = 0;
+
+
+function setLiveButtons(running) {
+    liveInspectionButton.textContent =
+        running
+            ? "Stop Live Inspection"
+            : "Start Live Inspection";
+
+    liveInspectionButton.classList.toggle(
+        "live-active",
+        running
+    );
+
+    // A frame cannot be captured or inspected on its own while live.
+    captureButton.disabled = running;
+}
+
+
+function clearLiveCanvas() {
+    const context =
+        liveCanvas.getContext("2d");
+
+    context.setTransform(1, 0, 0, 1, 0, 0);
+
+    context.clearRect(
+        0,
+        0,
+        liveCanvas.width,
+        liveCanvas.height
+    );
+}
+
+
+async function startLiveInspection() {
+    if (liveRunning) {
+        return;
+    }
+
+    liveRunning = true;
+
+    const token = ++liveToken;
+
+    setLiveButtons(true);
+
+    try {
+        const response =
+            await fetch(
+                "/stream/start",
+                { method: "POST" }
+            );
+
+        if (!response.ok) {
+            throw new Error(
+                `Server returned ${response.status}`
+            );
+        }
+
+        renderSession(await response.json());
+
+    } catch (error) {
+        liveRunning = false;
+        setLiveButtons(false);
+
+        displayInspectionError(
+            `Could not start live inspection: ${error.message}`
+        );
+
+        return;
+    }
+
+    liveSessionCard.classList.remove("hidden");
+
+    resetResultPanel();
+
+    liveLoop(token);
+}
+
+
+function stopLiveInspection() {
+    liveRunning = false;
+    liveToken++;
+
+    setLiveButtons(false);
+    clearLiveCanvas();
+}
+
+
+async function liveLoop(token) {
+    const isCurrent =
+        () => liveRunning && token === liveToken;
+
+    while (isCurrent()) {
+        const began = performance.now();
+
+        let wait = LIVE_INTERVAL_MS;
+
+        try {
+            const response =
+                await fetch(
+                    "/stream/step",
+                    {
+                        method: "POST",
+                        cache: "no-store"
+                    }
+                );
+
+            if (!isCurrent()) {
+                break;
+            }
+
+            if (!response.ok) {
+                throw new Error(
+                    `Server returned ${response.status}`
+                );
+            }
+
+            const step =
+                await response.json();
+
+            if (!isCurrent()) {
+                break;
+            }
+
+            displayLiveResult(step);
+
+            if (step.status === "ERROR") {
+                wait = LIVE_ERROR_RETRY_MS;
+            }
+
+        } catch (error) {
+            if (!isCurrent()) {
+                break;
+            }
+
+            displayInspectionError(
+                error.message || "Live inspection failed."
+            );
+
+            clearLiveCanvas();
+
+            wait = LIVE_ERROR_RETRY_MS;
+        }
+
+        const elapsed =
+            performance.now() - began;
+
+        await new Promise(
+            resolve => setTimeout(
+                resolve,
+                Math.max(0, wait - elapsed)
+            )
+        );
+    }
+}
+
+
+function setBadge(status) {
+    inspectionBadge.textContent = status;
+
+    const known = {
+        FAIL: "fail",
+        UNCERTAIN: "uncertain",
+        PASS: "pass",
+        ERROR: "error"
+    };
+
+    inspectionBadge.className =
+        "result-badge " + (known[status] || "idle");
+}
+
+
+function displayLiveResult(step) {
+    resultEmptyState.classList.add("hidden");
+    resultContent.classList.remove("hidden");
+
+    setBadge(String(step.status).toUpperCase());
+
+    defectLabel.textContent =
+        "Confirmed defects";
+
+    defectCount.textContent =
+        step.status === "ERROR"
+            ? "—"
+            : step.confirmed_defects.length;
+
+    decisionReason.textContent =
+        step.reason;
+
+    pipelineLatency.textContent =
+        step.latency_ms == null
+            ? "—"
+            : `${step.latency_ms.toFixed(1)} ms`;
+
+    // Every detection of this frame; unconfirmed ones are drawn dashed.
+    renderDetections(step.detections);
+
+    drawLiveOverlay(step);
+
+    renderSession(step.summary);
+}
+
+
+function detectionKey(d) {
+    return `${d.class_name}|${d.bbox.join(",")}`;
+}
+
+
+function drawLiveOverlay(step) {
+    const rect =
+        liveCanvas.getBoundingClientRect();
+
+    const ratio =
+        window.devicePixelRatio || 1;
+
+    liveCanvas.width =
+        Math.round(rect.width * ratio);
+
+    liveCanvas.height =
+        Math.round(rect.height * ratio);
+
+    const context =
+        liveCanvas.getContext("2d");
+
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+
+    context.clearRect(0, 0, rect.width, rect.height);
+
+    if (
+        !step.image_width ||
+        !step.image_height ||
+        !step.detections.length
+    ) {
+        return;
+    }
+
+    // The feed is shown with object-fit: contain, so find the
+    // rectangle the picture really occupies inside the stage.
+    const scale = Math.min(
+        rect.width / step.image_width,
+        rect.height / step.image_height
+    );
+
+    const drawnWidth = step.image_width * scale;
+    const drawnHeight = step.image_height * scale;
+
+    const offsetX = (rect.width - drawnWidth) / 2;
+    const offsetY = (rect.height - drawnHeight) / 2;
+
+    const confirmed = new Set(
+        step.confirmed_defects.map(detectionKey)
+    );
+
+    context.font = "bold 13px system-ui";
+
+    step.detections.forEach(detection => {
+        const [x1, y1, x2, y2] = detection.bbox;
+
+        const isConfirmed =
+            confirmed.has(detectionKey(detection));
+
+        // Red: confirmed and above the FAIL threshold.
+        // Amber solid: confirmed but low confidence.
+        // Amber dashed with "?": seen in this frame, not yet confirmed.
+        const failThreshold =
+            step.thresholds ? step.thresholds.fail : 0.45;
+
+        const isReliable =
+            isConfirmed &&
+            detection.confidence >= failThreshold;
+
+        const colour =
+            isReliable ? "#ff4d5a" : "#f5a524";
+
+        const boxX = offsetX + x1 * scale;
+        const boxY = offsetY + y1 * scale;
+        const boxW = (x2 - x1) * scale;
+        const boxH = (y2 - y1) * scale;
+
+        context.lineWidth = 3;
+        context.strokeStyle = colour;
+        context.fillStyle = colour;
+        context.setLineDash(isConfirmed ? [] : [7, 5]);
+
+        context.strokeRect(boxX, boxY, boxW, boxH);
+
+        context.setLineDash([]);
+
+        const label =
+            `${isConfirmed ? "" : "? "}` +
+            `${formatClassName(detection.class_name)} ` +
+            `${(detection.confidence * 100).toFixed(0)}%`;
+
+        const textWidth =
+            context.measureText(label).width;
+
+        const labelHeight = 22;
+
+        let labelY = boxY - labelHeight;
+
+        if (labelY < 0) {
+            labelY = boxY;
+        }
+
+        context.fillRect(
+            boxX,
+            labelY,
+            textWidth + 12,
+            labelHeight
+        );
+
+        context.fillStyle = "#ffffff";
+
+        context.fillText(
+            label,
+            boxX + 6,
+            labelY + 15
+        );
+    });
+}
+
+
+function renderSession(summary) {
+    sessFrames.textContent = summary.frames;
+
+    sessFps.textContent =
+        summary.frames ? `${summary.fps} fps` : "—";
+
+    sessLatency.textContent =
+        summary.avg_latency_ms == null
+            ? "—"
+            : `${summary.avg_latency_ms} ms`;
+
+    sessElapsed.textContent =
+        summary.frames ? `${summary.elapsed_s} s` : "—";
+
+    sessFail.textContent = summary.status_counts.FAIL;
+    sessUncertain.textContent = summary.status_counts.UNCERTAIN;
+    sessPass.textContent = summary.status_counts.PASS;
+    sessError.textContent = summary.status_counts.ERROR;
+
+    const tally =
+        Object.entries(summary.confirmed_defect_frames)
+            .map(
+                ([name, count]) =>
+                    `${formatClassName(name)} ×${count}`
+            )
+            .join(", ");
+
+    sessTally.textContent = tally || "None";
+
+    sessUnusable.textContent = summary.unusable_frames;
+
+    sessPassNote.textContent =
+        summary.pass_enabled
+            ? "PASS is experimental in this build: it was validated on defect-free crops only, not on complete boards."
+            : "PASS is disabled until it is validated on whole defect-free boards, so clean frames show UNCERTAIN.";
+
+    verdictStrip.innerHTML = "";
+
+    for (let i = 0; i < HISTORY_SLOTS; i++) {
+        const slot = document.createElement("span");
+
+        const status = summary.history[i];
+
+        slot.className =
+            status
+                ? `verdict-dot ${status.toLowerCase()}`
+                : "verdict-dot empty";
+
+        if (status) {
+            slot.title = status;
+        }
+
+        verdictStrip.appendChild(slot);
+    }
+}
+
+
+liveInspectionButton.addEventListener(
+    "click",
+    () => {
+        if (liveRunning) {
+            stopLiveInspection();
+        } else {
+            startLiveInspection();
+        }
+    }
+);
+
+
+newBoardButton.addEventListener(
+    "click",
+    async () => {
+        try {
+            const response =
+                await fetch(
+                    "/stream/start",
+                    { method: "POST" }
+                );
+
+            renderSession(await response.json());
+
+            resetResultPanel();
+            clearLiveCanvas();
+
+        } catch {
+            displayInspectionError(
+                "Could not start a new board session."
+            );
+        }
+    }
+);
 
 
 /* ========================================

@@ -1204,3 +1204,212 @@ button:disabled {
 
     background: #111827;
 }
+
+
+/* ========================================
+   LIVE INSPECTION
+======================================== */
+
+.live-canvas {
+    position: absolute;
+
+    inset: 0;
+
+    width: 100%;
+    height: 100%;
+
+    pointer-events: none;
+}
+
+.secondary-button.live-active {
+    background: var(--danger-soft);
+
+    color: var(--danger);
+
+    border-color: var(--danger);
+}
+
+.secondary-button.compact-button {
+    padding: 7px 12px;
+
+    font-size: 12px;
+}
+
+.live-session-card {
+    display: flex;
+    flex-direction: column;
+
+    gap: 12px;
+}
+
+.live-session-card .card-heading {
+    margin-bottom: 4px;
+}
+
+.verdict-strip {
+    display: grid;
+
+    grid-template-columns: repeat(40, 1fr);
+
+    gap: 3px;
+
+    height: 26px;
+}
+
+.verdict-dot {
+    border-radius: 3px;
+
+    background: #94a3b8;
+}
+
+.verdict-dot.fail {
+    background: var(--danger);
+}
+
+.verdict-dot.uncertain {
+    background: #e9b44c;
+}
+
+.verdict-dot.pass {
+    background: var(--success);
+}
+
+.verdict-dot.error {
+    background: #64748b;
+}
+
+.verdict-dot.empty {
+    background: #e6ebf1;
+}
+
+.strip-caption {
+    margin: -4px 0 2px;
+
+    color: var(--text-faint);
+
+    font-size: 11px;
+}
+
+.session-stats {
+    display: grid;
+
+    grid-template-columns: repeat(2, 1fr);
+
+    gap: 9px;
+}
+
+.session-stat {
+    display: flex;
+    flex-direction: column;
+
+    gap: 3px;
+
+    padding: 11px 13px;
+
+    border-radius: 11px;
+
+    background: var(--surface-soft);
+
+    border:
+        1px solid var(--border);
+}
+
+.session-stat span {
+    color: var(--text-soft);
+
+    font-size: 12px;
+}
+
+.session-stat strong {
+    font-size: 17px;
+}
+
+.session-counts {
+    display: grid;
+
+    grid-template-columns: repeat(4, 1fr);
+
+    gap: 8px;
+}
+
+.count-chip {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+
+    gap: 2px;
+
+    padding: 9px 4px;
+
+    border-radius: 11px;
+}
+
+.count-chip span {
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+}
+
+.count-chip strong {
+    font-size: 18px;
+}
+
+.count-chip.fail {
+    color: var(--danger);
+    background: var(--danger-soft);
+}
+
+.count-chip.uncertain {
+    color: var(--warning);
+    background: var(--warning-soft);
+}
+
+.count-chip.pass {
+    color: var(--success);
+    background: var(--success-soft);
+}
+
+.count-chip.error {
+    color: #334155;
+    background: #e2e8f0;
+}
+
+.session-row {
+    display: flex;
+
+    justify-content: space-between;
+    align-items: center;
+
+    gap: 14px;
+
+    padding: 10px 13px;
+
+    border-radius: 11px;
+
+    background: var(--surface-soft);
+
+    border:
+        1px solid var(--border);
+}
+
+.session-row span {
+    color: var(--text-soft);
+
+    font-size: 12px;
+}
+
+.session-row strong {
+    font-size: 13px;
+
+    text-align: right;
+}
+
+.session-note {
+    margin: 0;
+
+    color: var(--text-soft);
+
+    font-size: 12px;
+
+    line-height: 1.45;
+}

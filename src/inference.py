@@ -33,6 +33,7 @@ class PCBDefectDetector:
         self.model = YOLO(str(self.model_path))
 
     def predict(self, image_path):
+        """Run detection on an image file."""
         image_path = Path(image_path)
 
         if not image_path.exists():
@@ -40,8 +41,18 @@ class PCBDefectDetector:
                 f"Image not found: {image_path}"
             )
 
+        return self._run(str(image_path), label=str(image_path))
+
+    def predict_frame(self, frame, label="frame"):
+        """
+        Run detection on an image that is already decoded
+        (a BGR numpy array, as OpenCV and the camera provide).
+        """
+        return self._run(frame, label=label)
+
+    def _run(self, source, label):
         results = self.model.predict(
-            source=str(image_path),
+            source=source,
             conf=self.confidence_threshold,
             device=self.device,
             verbose=False,
@@ -75,7 +86,7 @@ class PCBDefectDetector:
             )
 
         return {
-            "image": str(image_path),
+            "image": label,
             "image_width": result.orig_shape[1],
             "image_height": result.orig_shape[0],
             "defect_count": len(detections),
