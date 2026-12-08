@@ -286,6 +286,17 @@ button:disabled {
     flex-direction: column;
 
     min-height: 700px;
+
+    /*
+     * Keep the workspace its natural height and pinned in view, so the
+     * live camera stays visible while the result column (which grows
+     * during a live session) is scrolled.
+     */
+    align-self: start;
+
+    position: sticky;
+
+    top: 16px;
 }
 
 .panel-header {
@@ -1412,4 +1423,22 @@ button:disabled {
     font-size: 12px;
 
     line-height: 1.45;
+}
+
+
+.detection-item.unconfirmed {
+    background: var(--warning-soft);
+
+    border-style: dashed;
+}
+
+.detection-tag {
+    margin-left: 8px;
+
+    color: var(--warning);
+
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
 }

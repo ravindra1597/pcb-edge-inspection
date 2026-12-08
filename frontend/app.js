@@ -523,7 +523,7 @@ function displayInspectionResult(result) {
    DETECTION LIST
 ======================================== */
 
-function renderDetections(detections) {
+function renderDetections(detections, confirmedKeys = null) {
     detectionsList.innerHTML = "";
 
     if (!detections.length) {
@@ -552,8 +552,16 @@ function renderDetections(detections) {
             const item =
                 document.createElement("div");
 
+            // In live mode, detections not yet confirmed over several
+            // frames are marked, so the list agrees with the overlay.
+            const unconfirmed =
+                confirmedKeys !== null &&
+                !confirmedKeys.has(detectionKey(detection));
+
             item.className =
-                "detection-item";
+                unconfirmed
+                    ? "detection-item unconfirmed"
+                    : "detection-item";
 
             const confidence =
                 (
@@ -567,6 +575,9 @@ function renderDetections(detections) {
                     ${formatClassName(
                         detection.class_name
                     )}
+                    ${unconfirmed
+                        ? '<span class="detection-tag">unconfirmed</span>'
+                        : ""}
                 </span>
 
                 <span class="detection-confidence">
@@ -1335,7 +1346,10 @@ function displayLiveResult(step) {
             : `${step.latency_ms.toFixed(1)} ms`;
 
     // Every detection of this frame; unconfirmed ones are drawn dashed.
-    renderDetections(step.detections);
+    renderDetections(
+        step.detections,
+        new Set(step.confirmed_defects.map(detectionKey))
+    );
 
     drawLiveOverlay(step);
 
