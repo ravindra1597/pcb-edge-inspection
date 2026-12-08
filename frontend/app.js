@@ -523,7 +523,11 @@ function displayInspectionResult(result) {
    DETECTION LIST
 ======================================== */
 
-function renderDetections(detections, confirmedKeys = null) {
+function renderDetections(
+    detections,
+    confirmedKeys = null,
+    limit = null
+) {
     detectionsList.innerHTML = "";
 
     if (!detections.length) {
@@ -547,7 +551,17 @@ function renderDetections(detections, confirmedKeys = null) {
     }
 
 
-    detections.forEach(
+    // In live mode a blurred or empty frame can produce dozens of weak
+    // detections: show the strongest few so the session summary stays in view.
+    let shown = detections;
+
+    if (limit !== null && detections.length > limit) {
+        shown = [...detections]
+            .sort((a, b) => b.confidence - a.confidence)
+            .slice(0, limit);
+    }
+
+    shown.forEach(
         (detection, index) => {
             const item =
                 document.createElement("div");
@@ -590,6 +604,19 @@ function renderDetections(detections, confirmedKeys = null) {
             );
         }
     );
+
+    if (shown.length < detections.length) {
+        const more =
+            document.createElement("div");
+
+        more.className =
+            "detection-item detection-more";
+
+        more.textContent =
+            `+ ${detections.length - shown.length} more weaker detections in this frame`;
+
+        detectionsList.appendChild(more);
+    }
 }
 
 
@@ -1348,7 +1375,8 @@ function displayLiveResult(step) {
     // Every detection of this frame; unconfirmed ones are drawn dashed.
     renderDetections(
         step.detections,
-        new Set(step.confirmed_defects.map(detectionKey))
+        new Set(step.confirmed_defects.map(detectionKey)),
+        5
     );
 
     drawLiveOverlay(step);

@@ -1442,3 +1442,15 @@ button:disabled {
     letter-spacing: 0.05em;
     text-transform: uppercase;
 }
+
+.detection-item.detection-more {
+    justify-content: center;
+
+    color: var(--text-soft);
+
+    font-size: 12px;
+
+    background: transparent;
+
+    border-style: dashed;
+}
